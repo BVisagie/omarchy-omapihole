@@ -188,7 +188,8 @@ int main(int argc, char **argv) {
     printf("type, paste@%d  \"%s\", undo \"%s\"  %s\n", at, qPrintable(pasted),
            qPrintable(f->property("text").toString()), own ? "ok" : "FAIL");
   }
-  // Undo, then typing, must not land inside a surrogate pair.
+  // Typing after undo, or after a CRLF the field shortens, must not land
+  // inside a surrogate pair.
   {
     const QString emoji = QString::fromUtf8("\xF0\x9F\x98\x80/password");
     f->setProperty("text", emoji); f->setProperty("cursorPosition", 0);
@@ -200,6 +201,14 @@ int main(int argc, char **argv) {
     bool whole = got.size() == emoji.size() + 1 && got.contains(emoji);
     failures += !whole;
     printf("emoji undo     \"%s\"  %s\n", qPrintable(got), whole ? "ok" : "FAIL");
+    f->setProperty("text", emoji); f->setProperty("cursorPosition", 0);
+    setup.item->setProperty("_pasting", false); key(setup, Qt::Key_V, Qt::ControlModifier);
+    answer("{\"ok\":true,\"text\":\"a\\r\\n\"}");
+    key(setup, Qt::Key_D, Qt::NoModifier, "d");
+    got = f->property("text").toString();
+    bool crlf = got == "a\nd" + emoji;
+    failures += !crlf;
+    printf("crlf paste     \"%s\"  %s\n", qPrintable(QString(got).replace("\n", "\\n")), crlf ? "ok" : "FAIL");
   }
   f->setProperty("text", text);
   f->setProperty("cursorPosition", 0);

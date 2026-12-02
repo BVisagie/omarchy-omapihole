@@ -58,10 +58,12 @@ TextArea {
         // Replacing a selection is one undo step of its own; a bare insert
         // would merge with typing just before it. So the whole text is
         // replaced, which never splits a character.
-        var pasted = text.slice(0, at.start) + result.text + text.slice(at.end)
+        var after = text.length - at.end
         selectAll()
-        cursorSelection.text = pasted
-        cursorPosition = at.start + result.text.length
+        cursorSelection.text = text.slice(0, at.start) + result.text + text.slice(at.end)
+        // Counted from the end: the field turns CRLF into LF, so the pasted
+        // part may come out shorter than it went in.
+        cursorPosition = text.length - after
     }
 
     readonly property bool _hot: hovered
