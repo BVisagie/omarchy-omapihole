@@ -5,6 +5,9 @@ QML never sees a SID or the app password. This script reads a mode-600
 password file, keeps a SID under ~/.local/state/omapihole/, and prints one
 JSON object to stdout. Exit 0 on logical errors (ok: false). Non-zero only
 for usage errors.
+
+It also reads the clipboard for a paste into the setup form (`clipboard`), so
+the shell never reads an unbounded transfer itself.
 """
 
 from __future__ import annotations
@@ -14,6 +17,9 @@ import json
 import math
 import os
 import re
+import selectors
+import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -34,7 +40,10 @@ MAX_DOMAINS = 10
 SID_RE = re.compile(r"^[A-Za-z0-9+/=_.-]{1,256}$")
 TWO_FA_MSG = "this Pi-hole has 2FA; use an app password, not the web password."
 DEFAULT_PASSWORD_FILE = "~/.config/omapihole/password"
-USAGE = "usage: omapihole status [--bar] | pause <seconds> | resume | allow <domain> | ping"
+USAGE = "usage: omapihole status [--bar] | pause <seconds> | resume | allow <domain> | ping | clipboard"
+# A setup field takes a URL or a path; PATH_MAX is 4096.
+MAX_PASTE_BYTES = 4096
+PASTE_SECONDS = 2.0
 ALLOW_COMMENT = "Allowed from OmaPihole"
 DOMAIN_RE = re.compile(r"^(?=.{1,253}$)([a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?)(\.[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?)*$")
 
@@ -877,6 +886,78 @@ def do_allow(ctx, domain):
     return result
 
 
+def read_clipboard(env):
+    """Clipboard text for a paste, read by wl-paste in this process.
+
+    The clipboard owner streams the text over a pipe and can send without end,
+    or stall without closing it. The shell would read it all on a native
+    paste, so the read is bounded here: at most MAX_PASTE_BYTES within
+    PASTE_SECONDS, or nothing.
+    """
+    wl_paste = shutil.which("wl-paste", path=env.get("PATH") or os.defpath)
+    if not wl_paste:
+        return {"ok": False, "error": "unavailable"}
+    try:
+        proc = subprocess.Popen(
+            [wl_paste, "--no-newline", "--type", "text"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=dict(env),
+            start_new_session=True,
+        )
+    except OSError:
+        return {"ok": False, "error": "unavailable"}
+    deadline = time.monotonic() + PASTE_SECONDS
+    data = bytearray()
+    error = None
+    fd = proc.stdout.fileno()
+    sel = selectors.DefaultSelector()
+    sel.register(fd, selectors.EVENT_READ)
+    try:
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0 or not sel.select(left):
+                error = "timeout"
+                break
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            data += chunk
+            if len(data) > MAX_PASTE_BYTES:
+                error = "too-long"
+                break
+        if error is None:
+            try:
+                code = proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                error = "timeout"
+            else:
+                # wl-paste exits non-zero when nothing, or no text, is copied.
+                if code != 0 or not data:
+                    error = "empty"
+    finally:
+        sel.close()
+        if proc.returncode is None:
+            # Not reaped yet, so the group ID is still wl-paste's own. The
+            # group also takes anything it started that holds the pipe.
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            proc.wait()
+        proc.stdout.close()
+    if error:
+        return {"ok": False, "error": error}
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return {"ok": False, "error": "not-text"}
+    if "\0" in text:
+        return {"ok": False, "error": "not-text"}
+    return {"ok": True, "text": text}
+
+
 def build_ctx(env):
     origin = normalize_origin(env.get("OMAPIHOLE_URL", ""))
     password_file = expand_path(env.get("OMAPIHOLE_PASSWORD_FILE") or DEFAULT_PASSWORD_FILE)
@@ -962,6 +1043,13 @@ def run(argv, env):
     args = list(argv[1:])
     if not args or args[0] in ("-h", "--help"):
         raise SystemExit(usage())
+    # Needs no Pi-hole, so it runs before setup is checked and never waits on
+    # the session lock behind a request.
+    if args[0] == "clipboard":
+        if len(args) != 1:
+            raise SystemExit(usage("clipboard takes no arguments"))
+        print_json(read_clipboard(env))
+        return 0
     origin = normalize_origin(env.get("OMAPIHOLE_URL", ""))
     if not origin:
         print_json(envelope("unconfigured", error="empty url"))
