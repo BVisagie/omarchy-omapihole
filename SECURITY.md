@@ -18,6 +18,7 @@ In scope:
 
 - How the helper (`scripts/omapihole`) reads the password file, stores the session, and talks to the Pi-hole.
 - Text from the Pi-hole reaching the panel or the bar.
+- Clipboard text reaching the setup form: the helper's `clipboard` command reads it, bounded by size and time.
 - Anything that sends the password or session ID somewhere other than the configured Pi-hole.
 
 Out of scope: Pi-hole itself (report to [Pi-hole](https://github.com/pi-hole/pi-hole/security)), and Omarchy's shell (report to [Omarchy](https://github.com/basecamp/omarchy)).
