@@ -34,6 +34,7 @@ All notable changes to OmaPihole. The format follows [Keep a Changelog](https://
 - `curl` is limited to HTTP and HTTPS and to 1 MB per response, and a URL with any other scheme is refused.
 - Blocked domains, history and error text from the Pi-hole are validated and bounded before they reach the panel.
 - The setup fields never read the clipboard until you paste. Before Qt 6.12.1, a writable Qt text field reads every new clipboard offer, even one never pasted; the fields are now built on a text area, which does not, and stay read-only unless the setup form is showing.
+- A paste into a setup field reads at most 4 KB of clipboard text within 2 seconds, or nothing, so a clipboard owner that sends without end or stalls can no longer hang the shell. Ctrl+V and Shift+Insert hand the read to the helper's `wl-paste`; middle-click paste and the text context menu, which would read inside the shell, are off.
 
 ## [0.2.0] - 2026-10-06
 

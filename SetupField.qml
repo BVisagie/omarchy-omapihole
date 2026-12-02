@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import Quickshell.Io
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
@@ -9,12 +10,67 @@ import qs.Ui
 // TextField is) fetches the whole clipboard text on every clipboard change
 // to decide whether paste is possible. TextEdit only checks the offered
 // formats, so the clipboard is read only on an explicit paste.
+//
+// An explicit paste would still read the whole transfer inside the shell, and
+// the clipboard owner can send without end or stall. So no paste is native:
+// Ctrl+V and Shift+Insert ask the helper, which reads at most 4 KB within 2
+// seconds, or nothing. Middle-click paste and the context menu's Paste, which
+// read in the shell, are switched off. (Qt Quick text items take no drops.)
 TextArea {
     id: root
 
     property color foreground: Commons.Color.foreground
     property color accent: Commons.Color.accent
     signal accepted()
+    // reason: too-long, timeout, empty, not-text, unavailable or failed.
+    signal pasteFailed(string reason)
+
+    readonly property string helperPath: decodeURIComponent(
+        String(Qt.resolvedUrl("scripts/omapihole")).replace(/^file:\/\//, ""))
+    property bool _pasting: false
+    // Where the paste goes, taken at Ctrl+V: leaving the field meanwhile
+    // clears the selection.
+    property var _pasteAt: null
+
+    function boundedPaste() {
+        if (readOnly || _pasting) return
+        _pasting = true
+        _pasteAt = { start: selectionStart, end: selectionEnd, text: text }
+        pasteProc.running = true
+        pasteDeadline.restart()
+    }
+
+    function _pasted(raw) {
+        if (!_pasting) return
+        _pasting = false
+        pasteDeadline.stop()
+        var result = null
+        try { result = JSON.parse(raw) } catch (e) { result = null }
+        // The form may have closed while the helper ran.
+        if (readOnly) return
+        if (!result || result.ok !== true || typeof result.text !== "string") {
+            pasteFailed(result && typeof result.error === "string" ? result.error : "failed")
+            return
+        }
+        // Text typed meanwhile moved the target; drop the paste.
+        var at = _pasteAt
+        if (!at || at.text !== text) return
+        // Replacing a selection is one undo step of its own; a bare insert
+        // would merge with typing that ends where it starts. So everything
+        // from the start to the paste point is replaced: both ends are
+        // character boundaries, and undo puts the cursor back at the paste
+        // point. At the very start no typing can end there, so it inserts.
+        var after = text.length - at.end
+        if (at.end === 0) {
+            insert(0, result.text)
+        } else {
+            select(0, at.end)
+            cursorSelection.text = text.slice(0, at.start) + result.text
+        }
+        // Counted from the end: the field turns CRLF into LF, so the pasted
+        // part may come out shorter than it went in.
+        cursorPosition = text.length - after
+    }
 
     readonly property bool _hot: hovered
     readonly property var _borderSpec: Border.controlSpec(activeFocus ? "focus" : (_hot ? "hover-cursor" : "normal"), foreground, accent)
@@ -39,6 +95,39 @@ TextArea {
     KeyNavigation.priority: KeyNavigation.BeforeItem
     Keys.onReturnPressed: (event) => { event.accepted = true; root.accepted() }
     Keys.onEnterPressed: (event) => { event.accepted = true; root.accepted() }
+    Keys.onPressed: (event) => {
+        if (!event.matches(StandardKey.Paste)) return
+        event.accepted = true
+        root.boundedPaste()
+    }
+    ContextMenu.menu: null
+
+    // Takes the middle button, which would paste the primary selection.
+    MouseArea {
+        anchors.fill: parent
+        acceptedButtons: Qt.MiddleButton
+    }
+
+    Process {
+        id: pasteProc
+        command: [root.helperPath, "clipboard"]
+        stdout: StdioCollector {
+            waitForEnd: true
+            onStreamFinished: root._pasted(text)
+        }
+    }
+
+    // A backstop: the helper gives up after 2 seconds itself.
+    Timer {
+        id: pasteDeadline
+        interval: 3000
+        onTriggered: {
+            if (!root._pasting) return
+            root._pasting = false
+            pasteProc.running = false
+            root.pasteFailed("timeout")
+        }
+    }
 
     background: BorderSurface {
         color: Style.controlFill(root.activeFocus, root._hot, root.foreground, root.accent)

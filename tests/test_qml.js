@@ -71,6 +71,20 @@ test("setup fields are read-only while the setup form is hidden", () => {
   assert.match(source("Panel.qml"), /fieldsEditable:\s*opened && showSetup/);
 });
 
+test("a paste reads the clipboard only through the bounded helper", () => {
+  // A native paste reads the whole transfer inside the shell.
+  const field = source("SetupField.qml");
+  assert.match(field, /event\.matches\(StandardKey\.Paste\)\)\s*return\s*event\.accepted = true\s*root\.boundedPaste\(\)/);
+  assert.match(field, /command:\s*\[root\.helperPath, "clipboard"\]/);
+  assert.match(field, /ContextMenu\.menu:\s*null/, "the default text menu has a native Paste");
+  assert.match(field, /MouseArea\s*\{[^}]*acceptedButtons:\s*Qt\.MiddleButton[^}]*\}/, "middle-click pastes natively");
+  for (const name of files) {
+    assert.doesNotMatch(source(name), /\.paste\(\)|\bclipboard\.text\b/i, `${name} reads the clipboard natively`);
+  }
+  const fields = source("Panel.qml").match(/\bSetupField\s*\{[^}]*\}/g) || [];
+  for (const f of fields) assert.match(f, /onPasteFailed:\s*\(reason\) => root\.pasteFailed\(reason\)/);
+});
+
 test("writes carry the settings in force when they were asked for", () => {
   const code = source("BarWidget.qml");
   for (const type of ["pause", "resume", "allow"]) {

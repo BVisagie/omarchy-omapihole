@@ -8,6 +8,7 @@ import io
 import json
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -896,6 +897,85 @@ class HelperTests(unittest.TestCase):
         buf = io.StringIO()
         with mock.patch("sys.stderr", buf), self.assertRaises(SystemExit) as raised:
             self.mod.dispatch(["omapihole", "pause"], self.env)
+        self.assertEqual(raised.exception.code, 2)
+
+
+class ClipboardTests(unittest.TestCase):
+    """`clipboard` reads at most MAX_PASTE_BYTES within PASTE_SECONDS, or nothing."""
+
+    def setUp(self):
+        self.mod = load_helper()
+        self.mod.PASTE_SECONDS = 0.5
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmpdir.cleanup)
+        self.bin = Path(self.tmpdir.name) / "bin"
+        self.bin.mkdir()
+        # Only the fake on PATH, so its scripts name other tools in full. No
+        # OMAPIHOLE_URL: a paste works before setup.
+        self.env = {"PATH": str(self.bin)}
+
+    def fake_wl_paste(self, body):
+        path = self.bin / "wl-paste"
+        path.write_text("#!/bin/sh\n" + body + "\n", encoding="utf-8")
+        os.chmod(path, 0o755)
+
+    def paste(self):
+        buf = io.StringIO()
+        started = time.monotonic()
+        with mock.patch("sys.stdout", buf):
+            code = self.mod.run(["omapihole", "clipboard"], self.env)
+        elapsed = time.monotonic() - started
+        self.assertEqual(code, 0)
+        self.assertLess(elapsed, self.mod.PASTE_SECONDS + 1.0)
+        return json.loads(buf.getvalue())
+
+    def test_returns_text(self):
+        self.fake_wl_paste('printf "%s" "https://pi.hole:8080 ü"')
+        self.assertEqual(self.paste(), {"ok": True, "text": "https://pi.hole:8080 ü"})
+
+    def test_asks_for_text_without_a_trailing_newline(self):
+        self.fake_wl_paste('printf "%s" "$*"')
+        self.assertEqual(self.paste()["text"], "--no-newline --type text")
+
+    def test_exactly_the_limit_is_kept(self):
+        self.fake_wl_paste('/usr/bin/head -c %d /dev/zero | /usr/bin/tr "\\0" a' % self.mod.MAX_PASTE_BYTES)
+        self.assertEqual(len(self.paste()["text"]), self.mod.MAX_PASTE_BYTES)
+
+    def test_over_the_limit_is_refused_whole(self):
+        self.fake_wl_paste('/usr/bin/head -c %d /dev/zero | /usr/bin/tr "\\0" a' % (self.mod.MAX_PASTE_BYTES + 1))
+        self.assertEqual(self.paste(), {"ok": False, "error": "too-long"})
+
+    def test_a_copy_that_never_ends_is_cut_off(self):
+        self.fake_wl_paste("exec /usr/bin/yes")
+        self.assertEqual(self.paste(), {"ok": False, "error": "too-long"})
+
+    def test_a_copy_that_stalls_times_out(self):
+        self.fake_wl_paste('printf abc; exec /usr/bin/sleep 30')
+        self.assertEqual(self.paste(), {"ok": False, "error": "timeout"})
+
+    def test_a_silent_copy_times_out(self):
+        self.fake_wl_paste("exec /usr/bin/sleep 30")
+        self.assertEqual(self.paste(), {"ok": False, "error": "timeout"})
+
+    def test_output_held_open_by_a_child_times_out(self):
+        self.fake_wl_paste('printf abc; /usr/bin/sleep 30 & exit 0')
+        self.assertEqual(self.paste(), {"ok": False, "error": "timeout"})
+
+    def test_nothing_copied_is_empty(self):
+        self.fake_wl_paste('echo "Nothing is copied" >&2; exit 1')
+        self.assertEqual(self.paste(), {"ok": False, "error": "empty"})
+
+    def test_invalid_utf8_is_not_text(self):
+        self.fake_wl_paste("printf '\\377\\376'")
+        self.assertEqual(self.paste(), {"ok": False, "error": "not-text"})
+
+    def test_missing_wl_paste_is_unavailable(self):
+        self.assertEqual(self.paste(), {"ok": False, "error": "unavailable"})
+
+    def test_takes_no_arguments(self):
+        buf = io.StringIO()
+        with mock.patch("sys.stderr", buf), self.assertRaises(SystemExit) as raised:
+            self.mod.run(["omapihole", "clipboard", "x"], self.env)
         self.assertEqual(raised.exception.code, 2)
 
 
