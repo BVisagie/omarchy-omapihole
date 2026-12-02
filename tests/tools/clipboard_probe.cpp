@@ -121,10 +121,10 @@ int main(int argc, char **argv) {
   QTemporaryDir stubs;
   for (auto &s : kStubs) {
     QString path = stubs.filePath(s[0]); QDir().mkpath(QFileInfo(path).path());
-    QFile file(path); file.open(QIODevice::WriteOnly); file.write(s[1]); }
+    QFile file(path); if (!file.open(QIODevice::WriteOnly)) return 1; file.write(s[1]); }
   QQmlEngine e; e.addImportPath(stubs.path());
   QString plainPath = stubs.filePath("Plain.qml");
-  { QFile file(plainPath); file.open(QIODevice::WriteOnly); file.write("import QtQuick.Controls\nTextArea { property bool _pasting }\n"); }
+  { QFile file(plainPath); if (!file.open(QIODevice::WriteOnly)) return 1; file.write("import QtQuick.Controls\nTextArea { property bool _pasting }\n"); }
   Field plain = makeField(e, QUrl::fromLocalFile(plainPath));
   Field setup = makeField(e, QUrl::fromLocalFile(QDir::current().filePath("SetupField.qml")));
   if (!plain.item || !setup.item) return 1;
