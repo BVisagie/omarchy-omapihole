@@ -188,6 +188,19 @@ int main(int argc, char **argv) {
     printf("type, paste@%d  \"%s\", undo \"%s\"  %s\n", at, qPrintable(pasted),
            qPrintable(f->property("text").toString()), own ? "ok" : "FAIL");
   }
+  // Undo, then typing, must not land inside a surrogate pair.
+  {
+    const QString emoji = QString::fromUtf8("\xF0\x9F\x98\x80/password");
+    f->setProperty("text", emoji); f->setProperty("cursorPosition", 0);
+    setup.item->setProperty("_pasting", false); key(setup, Qt::Key_V, Qt::ControlModifier);
+    answer("{\"ok\":true,\"text\":\"bc\"}");
+    QMetaObject::invokeMethod(f, "undo");
+    key(setup, Qt::Key_D, Qt::NoModifier, "d");
+    QString got = f->property("text").toString();
+    bool whole = got.size() == emoji.size() + 1 && got.contains(emoji);
+    failures += !whole;
+    printf("emoji undo     \"%s\"  %s\n", qPrintable(got), whole ? "ok" : "FAIL");
+  }
   f->setProperty("text", text);
   f->setProperty("cursorPosition", 0);
   ask();
