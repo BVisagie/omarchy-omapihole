@@ -188,6 +188,18 @@ Panel {
         if (keyCatcher) keyCatcher.forceActiveFocus()
     }
 
+    function pasteFailed(reason) {
+        testOk = false
+        if (reason === "too-long")
+            testMessage = tr("setup.pasteTooLong", "Not pasted: the clipboard holds more than 4 KB of text.")
+        else if (reason === "timeout")
+            testMessage = tr("setup.pasteTimeout", "Not pasted: the clipboard did not answer in time.")
+        else if (reason === "empty")
+            testMessage = tr("setup.pasteEmpty", "Nothing to paste: the clipboard holds no text.")
+        else
+            testMessage = tr("setup.pasteFailed", "Could not read the clipboard.")
+    }
+
     function leaveField() {
         if (keyCatcher) keyCatcher.forceActiveFocus()
     }
@@ -533,6 +545,7 @@ Panel {
                             onTextChanged: root.draftUrl = text
                             onAccepted: root.testConnection()
                             Keys.onEscapePressed: root.leaveField()
+                            onPasteFailed: (reason) => root.pasteFailed(reason)
                             KeyNavigation.tab: passwordField
                             KeyNavigation.backtab: caField
                         }
@@ -554,6 +567,7 @@ Panel {
                             onTextChanged: root.draftPasswordFile = text
                             onAccepted: root.testConnection()
                             Keys.onEscapePressed: root.leaveField()
+                            onPasteFailed: (reason) => root.pasteFailed(reason)
                             KeyNavigation.tab: dashboardField
                             KeyNavigation.backtab: urlField
                         }
@@ -575,6 +589,7 @@ Panel {
                             onTextChanged: root.draftDashboardUrl = text
                             onAccepted: root.testConnection()
                             Keys.onEscapePressed: root.leaveField()
+                            onPasteFailed: (reason) => root.pasteFailed(reason)
                             KeyNavigation.tab: caField
                             KeyNavigation.backtab: passwordField
                         }
@@ -596,6 +611,7 @@ Panel {
                             onTextChanged: root.draftCaFile = text
                             onAccepted: root.testConnection()
                             Keys.onEscapePressed: root.leaveField()
+                            onPasteFailed: (reason) => root.pasteFailed(reason)
                             KeyNavigation.tab: urlField
                             KeyNavigation.backtab: dashboardField
                         }
