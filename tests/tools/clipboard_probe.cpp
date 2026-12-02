@@ -175,14 +175,16 @@ int main(int argc, char **argv) {
   failures += !undone;
   printf("one undo       field \"%s\"  %s\n", qPrintable(f->property("text").toString()), undone ? "ok" : "FAIL");
   // After undo, typing goes where the paste was.
-  f->setProperty("text", "http://old/x"); f->setProperty("cursorPosition", 7);
-  setup.item->setProperty("_pasting", false); key(setup, Qt::Key_V, Qt::ControlModifier);
-  answer("{\"ok\":true,\"text\":\"bc\"}");
-  QMetaObject::invokeMethod(f, "undo");
-  key(setup, Qt::Key_D, Qt::NoModifier, "d");
-  bool back = f->property("text").toString() == "http://dold/x";
-  failures += !back;
-  printf("undo, type     \"%s\"  %s\n", qPrintable(f->property("text").toString()), back ? "ok" : "FAIL");
+  for (int at : {7, 0}) {
+    f->setProperty("text", "http://old/x"); f->setProperty("cursorPosition", at);
+    setup.item->setProperty("_pasting", false); key(setup, Qt::Key_V, Qt::ControlModifier);
+    answer("{\"ok\":true,\"text\":\"bc\"}");
+    QMetaObject::invokeMethod(f, "undo");
+    key(setup, Qt::Key_D, Qt::NoModifier, "d");
+    bool back = f->property("text").toString() == (at ? "http://dold/x" : "dhttp://old/x");
+    failures += !back;
+    printf("undo@%d, type   \"%s\"  %s\n", at, qPrintable(f->property("text").toString()), back ? "ok" : "FAIL");
+  }
   // Typing then pasting: one undo takes back the paste, not the typing.
   for (int at : {7, 0}) {
     f->setProperty("text", "http://"); f->setProperty("cursorPosition", at);
@@ -194,7 +196,7 @@ int main(int argc, char **argv) {
     QString want = at ? "http://a" : "ahttp://";
     bool own = pasted == (at ? "http://abc" : "abchttp://") && f->property("text").toString() == want;
     failures += !own;
-    printf("type, paste@%d  \"%s\", undo \"%s\"  %s\n", at, qPrintable(pasted),
+    printf("type@%d, paste  \"%s\", undo \"%s\"  %s\n", at, qPrintable(pasted),
            qPrintable(f->property("text").toString()), own ? "ok" : "FAIL");
   }
   // Typing after undo, or after a CRLF the field shortens, must not land
@@ -207,7 +209,7 @@ int main(int argc, char **argv) {
     QMetaObject::invokeMethod(f, "undo");
     key(setup, Qt::Key_D, Qt::NoModifier, "d");
     QString got = f->property("text").toString();
-    bool whole = got.size() == emoji.size() + 1 && got.contains(emoji);
+    bool whole = got == "d" + emoji;
     failures += !whole;
     printf("emoji undo     \"%s\"  %s\n", qPrintable(got), whole ? "ok" : "FAIL");
     f->setProperty("text", emoji); f->setProperty("cursorPosition", 0);

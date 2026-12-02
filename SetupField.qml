@@ -56,13 +56,17 @@ TextArea {
         var at = _pasteAt
         if (!at || at.text !== text) return
         // Replacing a selection is one undo step of its own; a bare insert
-        // would merge with typing just before it. So everything from the
-        // start to the paste point is replaced: both ends are character
-        // boundaries, and undo puts the cursor back at the paste point.
-        // At the very start that range is empty, so the rest goes with it.
+        // would merge with typing that ends where it starts. So everything
+        // from the start to the paste point is replaced: both ends are
+        // character boundaries, and undo puts the cursor back at the paste
+        // point. At the very start no typing can end there, so it inserts.
         var after = text.length - at.end
-        select(0, at.end > 0 ? at.end : text.length)
-        cursorSelection.text = text.slice(0, at.start) + result.text + (at.end > 0 ? "" : text)
+        if (at.end === 0) {
+            insert(0, result.text)
+        } else {
+            select(0, at.end)
+            cursorSelection.text = text.slice(0, at.start) + result.text
+        }
         // Counted from the end: the field turns CRLF into LF, so the pasted
         // part may come out shorter than it went in.
         cursorPosition = text.length - after
