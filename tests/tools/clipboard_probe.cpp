@@ -174,6 +174,15 @@ int main(int argc, char **argv) {
   bool undone = f->property("text").toString() == "http://old/x";
   failures += !undone;
   printf("one undo       field \"%s\"  %s\n", qPrintable(f->property("text").toString()), undone ? "ok" : "FAIL");
+  // After undo, typing goes where the paste was.
+  f->setProperty("text", "http://old/x"); f->setProperty("cursorPosition", 7);
+  setup.item->setProperty("_pasting", false); key(setup, Qt::Key_V, Qt::ControlModifier);
+  answer("{\"ok\":true,\"text\":\"bc\"}");
+  QMetaObject::invokeMethod(f, "undo");
+  key(setup, Qt::Key_D, Qt::NoModifier, "d");
+  bool back = f->property("text").toString() == "http://dold/x";
+  failures += !back;
+  printf("undo, type     \"%s\"  %s\n", qPrintable(f->property("text").toString()), back ? "ok" : "FAIL");
   // Typing then pasting: one undo takes back the paste, not the typing.
   for (int at : {7, 0}) {
     f->setProperty("text", "http://"); f->setProperty("cursorPosition", at);
