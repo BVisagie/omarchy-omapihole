@@ -80,8 +80,8 @@ static Field makeField(QQmlEngine &e, const QUrl &url) {
   f.item->setProperty("readOnly", false); f.item->forceActiveFocus();
   return f; }
 
-static void key(Field &f, int k, Qt::KeyboardModifiers m) {
-  QKeyEvent press(QEvent::KeyPress, k, m), release(QEvent::KeyRelease, k, m);
+static void key(Field &f, int k, Qt::KeyboardModifiers m, const QString &t = {}) {
+  QKeyEvent press(QEvent::KeyPress, k, m, t), release(QEvent::KeyRelease, k, m, t);
   QCoreApplication::sendEvent(f.window, &press); QCoreApplication::sendEvent(f.window, &release); }
 
 static void middleClick(Field &f) {
@@ -174,7 +174,21 @@ int main(int argc, char **argv) {
   bool undone = f->property("text").toString() == "http://old/x";
   failures += !undone;
   printf("one undo       field \"%s\"  %s\n", qPrintable(f->property("text").toString()), undone ? "ok" : "FAIL");
-  QMetaObject::invokeMethod(f, "redo");
+  // Typing then pasting: one undo takes back the paste, not the typing.
+  for (int at : {7, 0}) {
+    f->setProperty("text", "http://"); f->setProperty("cursorPosition", at);
+    key(setup, Qt::Key_A, Qt::NoModifier, "a");
+    setup.item->setProperty("_pasting", false); key(setup, Qt::Key_V, Qt::ControlModifier);
+    answer("{\"ok\":true,\"text\":\"bc\"}");
+    QString pasted = f->property("text").toString();
+    QMetaObject::invokeMethod(f, "undo");
+    QString want = at ? "http://a" : "ahttp://";
+    bool own = pasted == (at ? "http://abc" : "abchttp://") && f->property("text").toString() == want;
+    failures += !own;
+    printf("type, paste@%d  \"%s\", undo \"%s\"  %s\n", at, qPrintable(pasted),
+           qPrintable(f->property("text").toString()), own ? "ok" : "FAIL");
+  }
+  f->setProperty("text", text);
   f->setProperty("cursorPosition", 0);
   ask();
   f->setProperty("text", text + "z");         // typed while the helper ran

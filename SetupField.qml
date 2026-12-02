@@ -55,9 +55,16 @@ TextArea {
         // Text typed meanwhile moved the target; drop the paste.
         var at = _pasteAt
         if (!at || at.text !== text) return
-        // One edit, so one Undo restores what was selected.
-        select(at.start, at.end)
-        cursorSelection.text = result.text
+        // Replacing a range is one undo step of its own. A bare insert would
+        // merge with typing just before it, so with no selection the
+        // neighbouring character is replaced with itself as well.
+        var from = at.start, to = at.end, replacement = result.text
+        if (from === to && text.length > 0) {
+            if (from > 0) { from -= 1; replacement = text.charAt(from) + replacement }
+            else { to = 1; replacement = replacement + text.charAt(0) }
+        }
+        select(from, to)
+        cursorSelection.text = replacement
         cursorPosition = at.start + result.text.length
     }
 
