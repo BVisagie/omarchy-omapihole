@@ -157,20 +157,38 @@ int main(int argc, char **argv) {
 
   // Helper answers: text replaces the selection; a refusal leaves the field.
   QObject *f = setup.item;
+  // Ask as Ctrl+V does, then answer as the helper would.
+  auto ask = [&] { f->setProperty("_pasting", false); QMetaObject::invokeMethod(f, "boundedPaste"); };
   auto answer = [&](const char *json) {
-    f->setProperty("_pasting", true);
     QMetaObject::invokeMethod(f, "_pasted", Q_ARG(QVariant, QString::fromUtf8(json))); };
   f->setProperty("text", "http://old/x");
   QMetaObject::invokeMethod(f, "select", Q_ARG(int, 7), Q_ARG(int, 10));
+  ask();
+  QMetaObject::invokeMethod(f, "deselect");   // as leaving the field does
   answer("{\"ok\":true,\"text\":\"pi.hole:8080\"}");
   QString text = f->property("text").toString();
   bool inserted = text == "http://pi.hole:8080/x";
   failures += !inserted;
   printf("answer ok      field \"%s\"  %s\n", qPrintable(text), inserted ? "ok" : "FAIL");
+  QMetaObject::invokeMethod(f, "undo");
+  bool undone = f->property("text").toString() == "http://old/x";
+  failures += !undone;
+  printf("one undo       field \"%s\"  %s\n", qPrintable(f->property("text").toString()), undone ? "ok" : "FAIL");
+  QMetaObject::invokeMethod(f, "redo");
+  f->setProperty("cursorPosition", 0);
+  ask();
+  f->setProperty("text", text + "z");         // typed while the helper ran
+  answer("{\"ok\":true,\"text\":\"late\"}");
+  bool dropped = f->property("text").toString() == text + "z";
+  failures += !dropped;
+  printf("typed meanwhile field unchanged  %s\n", dropped ? "ok" : "FAIL");
+  f->setProperty("text", text);
+  ask();
   answer("{\"ok\":false,\"error\":\"too-long\"}");
   bool kept = f->property("text").toString() == text;
   failures += !kept;
   printf("answer refused field unchanged  %s\n", kept ? "ok" : "FAIL");
+  ask();
   f->setProperty("readOnly", true);
   answer("{\"ok\":true,\"text\":\"late\"}");
   bool closed = f->property("text").toString() == text;

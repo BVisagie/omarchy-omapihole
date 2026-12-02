@@ -28,10 +28,14 @@ TextArea {
     readonly property string helperPath: decodeURIComponent(
         String(Qt.resolvedUrl("scripts/omapihole")).replace(/^file:\/\//, ""))
     property bool _pasting: false
+    // Where the paste goes, taken at Ctrl+V: leaving the field meanwhile
+    // clears the selection.
+    property var _pasteAt: null
 
     function boundedPaste() {
         if (readOnly || _pasting) return
         _pasting = true
+        _pasteAt = { start: selectionStart, end: selectionEnd, text: text }
         pasteProc.running = true
         pasteDeadline.restart()
     }
@@ -48,10 +52,13 @@ TextArea {
             pasteFailed(result && typeof result.error === "string" ? result.error : "failed")
             return
         }
-        var start = selectionStart
-        if (selectionEnd > start) remove(start, selectionEnd)
-        insert(start, result.text)
-        cursorPosition = start + result.text.length
+        // Text typed meanwhile moved the target; drop the paste.
+        var at = _pasteAt
+        if (!at || at.text !== text) return
+        // One edit, so one Undo restores what was selected.
+        select(at.start, at.end)
+        cursorSelection.text = result.text
+        cursorPosition = at.start + result.text.length
     }
 
     readonly property bool _hot: hovered
