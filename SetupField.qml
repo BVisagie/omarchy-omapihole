@@ -133,8 +133,13 @@ TextArea {
         onPositionChanged: (mouse) => {
             if (selecting) root.moveCursorSelection(root.positionAt(mouse.x, mouse.y), TextEdit.SelectCharacters)
         }
-        onReleased: (mouse) => { if (mouse.button === Qt.LeftButton) selecting = false }
-        onCanceled: selecting = false
+        onReleased: (mouse) => {
+            if (mouse.button !== Qt.LeftButton) return
+            selecting = false
+            // Else the Flickable skips the next press before it gets here.
+            preventStealing = false
+        }
+        onCanceled: { selecting = false; preventStealing = false }
         onDoubleClicked: (mouse) => {
             if (mouse.button === Qt.LeftButton && !root.readOnly) root.selectWord()
         }

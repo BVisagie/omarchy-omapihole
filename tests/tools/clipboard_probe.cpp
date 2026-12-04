@@ -14,14 +14,15 @@
 // A plain TextArea receives them, and reads on the gestures that paste.
 //
 // Then it checks that clicks, drags, Shift+click, double-click and Tab still
-// edit SetupField as usual, feeds it helper answers and checks what lands in
-// the field, and that a right click opens no menu with a Paste item. (Qt
-// Quick text items take no drops.)
+// edit SetupField as usual, and that in a Flickable a mouse drag selects and
+// a touch swipe still scrolls (offscreen only). It feeds SetupField helper
+// answers and checks what lands in the field, and that a right click opens
+// no menu with a Paste item. (Qt Quick text items take no drops.)
 //
 // Run from the repository root:
 //
 //   g++ -std=c++17 -fPIC tests/tools/clipboard_probe.cpp -o /tmp/clipboard_probe \
-//       $(pkg-config --cflags --libs Qt6Quick Qt6Qml Qt6Gui) && /tmp/clipboard_probe
+//       $(pkg-config --cflags --libs Qt6Quick Qt6Qml Qt6Gui Qt6Test) && /tmp/clipboard_probe
 //
 // It runs offscreen when QT_QPA_PLATFORM is empty. The offscreen platform has
 // no primary selection, so part 3 then counts only the editor's mouse events.
@@ -44,6 +45,7 @@
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QTemporaryDir>
+#include <QTest>
 #include <cstdio>
 #include <functional>
 
@@ -182,6 +184,47 @@ static QPointF charAt(Field &f, int pos) {
   QRectF r; QMetaObject::invokeMethod(f.item, "positionToRectangle", Q_RETURN_ARG(QRectF, r), Q_ARG(int, pos));
   return QPointF(r.x() + 1, r.center().y()); }
 
+// In the panel the fields sit in a Flickable, which must not take a mouse
+// drag that selects, and must still scroll on a touch swipe over a field.
+// Run first: the synthetic mouse events of the other checks upset touch.
+static int flickChecks(QQmlEngine &e) {
+  int failures = 0;
+  auto check = [&](const char *what, bool ok) {
+    failures += !ok; printf("%-28s %s\n", what, ok ? "ok" : "FAIL"); };
+  {
+    QQmlComponent fc(&e);
+    fc.setData("import QtQuick\nFlickable {\n width: 300; height: 140; contentWidth: 300; contentHeight: 900\n"
+               " property alias field: field\n SetupField { id: field; width: 300 }\n}\n",
+               QUrl::fromLocalFile(QDir::current().filePath("probe_flick.qml")));
+    auto *flick = qobject_cast<QQuickItem *>(fc.create());
+    if (!flick) { fprintf(stderr, "%s\n", qPrintable(fc.errorString())); return 1; }
+    QQuickWindow w; w.resize(320, 160); if (QGuiApplication::platformName() == "offscreen") w.show();
+    flick->setParentItem(w.contentItem());
+    Field ff{qobject_cast<QQuickItem *>(flick->property("field").value<QObject *>()), &w};
+    ff.item->setProperty("readOnly", false);
+    ff.item->setProperty("text", QString("https://pi.hole/").repeated(30));   // wraps to several lines
+    QPointF from = charAt(ff, 90), to = charAt(ff, 4);
+    mouse(ff, P, L, L, from);
+    for (int i = 1; i <= 10; ++i) mouse(ff, M, Qt::NoButton, L, from + (to - from) * i / 10.0);
+    mouse(ff, R, L, none, to);
+    check("drag selects in a Flickable", ff.item->property("selectionStart").toInt() == 4
+          && ff.item->property("selectionEnd").toInt() == 90 && flick->property("contentY").toReal() == 0);
+    // A touch swipe over the field, even after a mouse drag, scrolls. Only
+    // offscreen, where the window is shown.
+    if (QGuiApplication::platformName() != "offscreen") {
+      printf("touch swipe                  not probed: window not shown\n"); delete flick; return failures; }
+    static QPointingDevice *touch = QTest::createTouchDevice();
+    QTest::qWait(100);
+    auto seq = QTest::touchEvent(&w, touch, false);
+    seq.press(0, QPoint(150, 120), &w).commit(); QTest::qWait(25);
+    for (int y : {100, 80, 60, 40, 20}) { seq.move(0, QPoint(150, y), &w).commit(); QTest::qWait(25); }
+    seq.release(0, QPoint(150, 20), &w).commit(); QTest::qWait(40);
+    check("touch swipe scrolls after a drag", flick->property("contentY").toReal() > 0);
+    delete flick;
+  }
+
+  return failures; }
+
 int main(int argc, char **argv) {
   if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM")) qputenv("QT_QPA_PLATFORM", "offscreen");
   QGuiApplication app(argc, argv);
@@ -199,13 +242,14 @@ int main(int argc, char **argv) {
     QString path = stubs.filePath(s[0]); QDir().mkpath(QFileInfo(path).path());
     QFile file(path); if (!file.open(QIODevice::WriteOnly)) return 1; file.write(s[1]); }
   QQmlEngine e; e.addImportPath(stubs.path());
+  int flickFailures = flickChecks(e);
   QString plainPath = stubs.filePath("Plain.qml");
   { QFile file(plainPath); if (!file.open(QIODevice::WriteOnly)) return 1; file.write("import QtQuick.Controls\nTextArea { property bool _pasting }\n"); }
   Field plain = makeField(e, QUrl::fromLocalFile(plainPath));
   Field setup = makeField(e, QUrl::fromLocalFile(QDir::current().filePath("SetupField.qml")));
   if (!plain.item || !setup.item) return 1;
 
-  int failures = 0;
+  int failures = flickFailures;
   for (auto [name, k, m] : {std::tuple{"ctrl+v", Qt::Key_V, Qt::ControlModifier},
                             std::tuple{"shift+insert", Qt::Key_Insert, Qt::ShiftModifier}}) {
     QString plainText, setupText;
@@ -256,29 +300,6 @@ int main(int argc, char **argv) {
     f->setProperty("readOnly", false);
     check("no event reached the editor", setup.events->n == 0);
     f->setProperty("text", QString()); setup.item->forceActiveFocus();
-
-    // In the panel the fields sit in a Flickable, which must not take a
-    // mouse drag that selects.
-    {
-      QQmlComponent fc(&e);
-      fc.setData("import QtQuick\nFlickable {\n width: 300; height: 60; contentWidth: 300; contentHeight: 400\n"
-                 " property alias field: field\n SetupField { id: field; width: 300 }\n}\n",
-                 QUrl::fromLocalFile(QDir::current().filePath("probe_flick.qml")));
-      auto *flick = qobject_cast<QQuickItem *>(fc.create());
-      if (!flick) { fprintf(stderr, "%s\n", qPrintable(fc.errorString())); return 1; }
-      QQuickWindow w; w.resize(320, 80); if (QGuiApplication::platformName() == "offscreen") w.show();
-      flick->setParentItem(w.contentItem());
-      Field ff{qobject_cast<QQuickItem *>(flick->property("field").value<QObject *>()), &w};
-      ff.item->setProperty("readOnly", false);
-      ff.item->setProperty("text", QString("https://pi.hole/").repeated(8));   // wraps to several lines
-      QPointF from = charAt(ff, 90), to = charAt(ff, 4);
-      mouse(ff, P, L, L, from);
-      for (int i = 1; i <= 10; ++i) mouse(ff, M, Qt::NoButton, L, from + (to - from) * i / 10.0);
-      mouse(ff, R, L, none, to);
-      check("drag selects in a Flickable", ff.item->property("selectionStart").toInt() == 4
-            && ff.item->property("selectionEnd").toInt() == 90 && flick->property("contentY").toReal() == 0);
-      delete flick;
-    }
 
     // Tab and Backtab move between fields, as in Panel.qml.
     QQmlComponent pair(&e);
