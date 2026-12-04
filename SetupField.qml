@@ -16,14 +16,60 @@ import qs.Ui
 // Ctrl+V and Shift+Insert ask the helper, which accepts at most 4 KB read
 // within 2 seconds, or nothing. No mouse button pastes, and the context menu's
 // Paste is switched off. (Qt Quick text items take no drops.)
+//
+// The field holds at most 4096 characters, and its undo history is emptied
+// after a paste, on leaving the field and every 100 edits, so neither can
+// grow the shell's memory without limit.
 TextArea {
     id: root
 
     property color foreground: Commons.Color.foreground
     property color accent: Commons.Color.accent
     signal accepted()
-    // reason: too-long, timeout, empty, not-text, unavailable or failed.
+    // reason: too-long, field-full, timeout, empty, not-text, unavailable
+    // or failed.
     signal pasteFailed(string reason)
+
+    // A URL or a path; PATH_MAX is 4096.
+    readonly property int maxChars: 4096
+    property bool _resetting: false
+    property int _edits: 0
+
+    // Undo keeps every text a change replaced. Assigning `text` empties the
+    // undo stack (setPlainText turns undo off and on again), but only when it
+    // changes the text, so this assigns twice. Text still being composed
+    // would be lost, so the callers commit it first or wait.
+    function resetHistory() {
+        if (preeditText !== "") return
+        var t = text, s = selectionStart, e = selectionEnd, c = cursorPosition
+        _resetting = true
+        text = t === "" ? " " : ""
+        text = t
+        _resetting = false
+        _edits = 0
+        if (s !== e) select(c === s ? e : s, c)
+        else cursorPosition = c
+    }
+
+    function _resetIfDue() {
+        if (_edits >= 100 && preeditText === "") resetHistory()
+    }
+
+    onTextChanged: {
+        if (_resetting) return
+        if (length > maxChars) {
+            remove(maxChars, length)
+            return
+        }
+        _edits += 1
+        if (_edits >= 100) Qt.callLater(_resetIfDue)
+    }
+    onPreeditTextChanged: if (preeditText === "" && _edits >= 100) Qt.callLater(_resetIfDue)
+    onActiveFocusChanged: {
+        if (activeFocus) return
+        if (preeditText !== "") Qt.inputMethod.commit()
+        resetHistory()
+    }
 
     readonly property string helperPath: decodeURIComponent(
         String(Qt.resolvedUrl("scripts/omapihole")).replace(/^file:\/\//, ""))
@@ -55,21 +101,22 @@ TextArea {
         // Text typed meanwhile moved the target; drop the paste.
         var at = _pasteAt
         if (!at || at.text !== text) return
-        // Replacing a selection is one undo step of its own; a bare insert
-        // would merge with typing that ends where it starts. So everything
-        // from the start to the paste point is replaced: both ends are
-        // character boundaries, and undo puts the cursor back at the paste
-        // point. At the very start no typing can end there, so it inserts.
-        var after = text.length - at.end
-        if (at.end === 0) {
-            insert(0, result.text)
-        } else {
-            select(0, at.end)
-            cursorSelection.text = text.slice(0, at.start) + result.text
+        var next = text.slice(0, at.start) + result.text + text.slice(at.end)
+        if (next.length > maxChars) {
+            pasteFailed("field-full")
+            return
         }
-        // Counted from the end: the field turns CRLF into LF, so the pasted
-        // part may come out shorter than it went in.
+        if (preeditText !== "") Qt.inputMethod.commit()
+        // The whole text is set, then the history emptied: a paste is not
+        // undone with Ctrl+Z, and keeps no copy of what it replaced.
+        var after = text.length - at.end
+        _resetting = true
+        text = next
+        _resetting = false
+        // Counted from the end: the field may turn CRLF into LF, so the
+        // pasted part may come out shorter than it went in.
         cursorPosition = text.length - after
+        resetHistory()
     }
 
     readonly property bool _hot: hovered

@@ -178,10 +178,16 @@ function hostLabel(url) {
     return host || s
 }
 
+// Only an http(s) URL with a host and no user name or password reaches the
+// browser: anything else could be read as a browser option, or put a
+// password on its command line.
+var WEB_URL_RE = /^https?:\/\/[^\/?#\s@]+([\/?#][^\s]*)?$/i
+
 function dashboardUrl(settings, page) {
     var cfg = coerceSettings(settings)
     var base = cfg.dashboardUrl || (cfg.url ? cfg.url + "/admin/" : "")
-    if (!base || !page) return base
+    if (!WEB_URL_RE.test(base)) return ""
+    if (!page) return base
     return base.replace(/\/*$/, "/") + page
 }
 
@@ -271,7 +277,7 @@ function canonicalState(snapshot) {
     if (!snapshot || typeof snapshot !== "object") return "unconfigured"
     var s = String(snapshot.state || "")
     if (s === "unconfigured" || s === "enabled" || s === "paused" || s === "disabled"
-        || s === "offline" || s === "auth" || s === "failed")
+        || s === "offline" || s === "auth" || s === "failed" || s === "connecting")
         return s
     return "failed"
 }
@@ -296,7 +302,7 @@ function barLabel(snapshot, settings, nowSec, loc) {
     if (s === "auth") return say(loc, "bar.auth", "auth")
     // Away from home is expected, not an alarm: the muted mark says enough.
     if (isAway(snapshot, coerceSettings(settings).url)) return ""
-    if (s === "offline" || s === "failed") return "—"
+    if (s === "offline" || s === "failed" || s === "connecting") return "—"
     if (s === "disabled") return say(loc, "bar.off", "off")
     if (s === "paused") {
         var rem = remainingSeconds(snapshot, nowSec)
@@ -328,6 +334,7 @@ function headerStatus(snapshot, nowSec, origin, loc) {
             ? say(loc, "status.away", "Away from home")
             : say(loc, "status.offline", "Offline")
     if (s === "failed") return say(loc, "status.failed", "Failed")
+    if (s === "connecting") return say(loc, "status.connecting", "Connecting…")
     return say(loc, "status.unconfigured", "Not configured")
 }
 
@@ -445,6 +452,23 @@ function unconfiguredSnapshot() {
     }
 }
 
+// Everything a result depends on: which Pi-hole, how it is trusted, and
+// with which password. A result for another key belongs to other settings.
+function connectionKey(env) {
+    var e = env || {}
+    return JSON.stringify([String(e.OMAPIHOLE_URL || ""), String(e.OMAPIHOLE_ALLOW_INSECURE || "0"),
+        String(e.OMAPIHOLE_CA_FILE || ""), String(e.OMAPIHOLE_PASSWORD_FILE || "")])
+}
+
+// What the widget shows right after the settings change: nothing from the
+// previous connection, until the first answer under the new one.
+function connectingSnapshot(key) {
+    var snap = unconfiguredSnapshot()
+    snap.state = "connecting"
+    snap.key = key
+    return snap
+}
+
 function parseHelperJson(raw) {
     var s = trim(raw)
     if (!s) return null
@@ -464,6 +488,8 @@ function mergeSnapshot(previous, incoming) {
     if (state === "unconfigured") return incoming
     var keep = state === "offline" || state === "auth" || state === "failed"
     if (!keep || !previous || canonicalState(previous) === "unconfigured") return incoming
+    // Never carry another connection's numbers forward.
+    if (previous.key !== incoming.key) return incoming
     var merged = {}
     var key
     for (key in previous) merged[key] = previous[key]
@@ -492,8 +518,8 @@ function applySuccessfulSnapshot(incoming, previous) {
     copy.stale = false
     copy.data_at = incoming.fetched_at
     var prior = previous && canonicalState(previous) !== "unconfigured" ? previous : null
-    // Never carry another host's history or blocked domains forward.
-    if (prior && prior.origin !== copy.origin) prior = null
+    // Never carry another connection's history or blocked domains forward.
+    if (prior && (prior.origin !== copy.origin || prior.key !== copy.key)) prior = null
     if (prior && (copy.history === null || copy.history === undefined)) {
         copy.history = prior.history === undefined ? null : prior.history
         if (copy.updates === null || copy.updates === undefined)
@@ -530,16 +556,17 @@ function dataAge(snapshot, nowSec) {
     return Math.max(0, Number(nowSec) - at)
 }
 
-// Fold one helper result into the snapshot. `requestOrigin` is the API
-// origin the request was started against; a response from an origin that is
-// no longer configured is discarded, so a slow request to the old host
-// cannot repaint the widget (or its blocked list) under the new one.
-function applyHelperResult(previous, incoming, requestOrigin, currentOrigin) {
-    if (!incoming || requestOrigin !== currentOrigin) return previous
+// Fold one helper result into the snapshot. `requestKey` is the connection
+// key the request was started under; a response for settings that are no
+// longer in force is discarded, so a slow request to the old host, or one
+// made with other TLS settings, cannot repaint the widget under the new ones.
+function applyHelperResult(previous, incoming, requestKey, currentKey, origin) {
+    if (!incoming || requestKey !== currentKey) return previous
     var tagged = {}
     var key
     for (key in incoming) tagged[key] = incoming[key]
-    tagged.origin = requestOrigin
+    tagged.origin = origin
+    tagged.key = requestKey
     if (tagged.ok === true) return applySuccessfulSnapshot(tagged, previous)
     return mergeSnapshot(previous, tagged)
 }
@@ -564,6 +591,27 @@ function boundOrigin(action) {
     return action.boundEnv ? String(action.boundEnv.OMAPIHOLE_URL || "") : ""
 }
 
+// Writes waiting behind a slow helper: at most this many, for at most this
+// long. A write past either limit is refused or dropped, with a notice.
+var MAX_QUEUED_WRITES = 8
+var WRITE_EXPIRY_MS = 60000
+
+function isExpiring(action) {
+    return !!action && (action.type === "pause" || action.type === "resume" || action.type === "allow")
+}
+
+// The queue without writes asked for more than WRITE_EXPIRY_MS ago.
+function dropExpired(queue, nowMs) {
+    var out = []
+    var list = Array.isArray(queue) ? queue : []
+    for (var i = 0; i < list.length; i++) {
+        var a = list[i]
+        if (isExpiring(a) && typeof a.at === "number" && nowMs - a.at > WRITE_EXPIRY_MS) continue
+        out.push(a)
+    }
+    return out
+}
+
 // The helper runs one action at a time; the rest wait here, in order.
 // Pause/resume and ping are latest-intent, so a new one replaces a waiting
 // one of its kind. Allows are independent and all run (a repeat of the same
@@ -585,6 +633,8 @@ function queueAction(queue, incoming) {
             for (i = 0; i < writes.length; i++) {
                 if (!supersedes(incoming, writes[i])) kept.push(writes[i])
             }
+            // Full: the new write is refused (the caller sees it missing).
+            if (kept.length >= MAX_QUEUED_WRITES) return list.slice()
             kept.push(incoming)
             writes = kept
         } else if (!read || READ_ACTIONS[incoming.type] >= READ_ACTIONS[read.type]) {
@@ -635,6 +685,11 @@ if (typeof module !== "undefined") {
         REFRESH_MAX: REFRESH_MAX,
         PAUSE_SECONDS: PAUSE_SECONDS,
         ALLOW_CONFIRM_MS: ALLOW_CONFIRM_MS,
+        MAX_QUEUED_WRITES: MAX_QUEUED_WRITES,
+        WRITE_EXPIRY_MS: WRITE_EXPIRY_MS,
+        connectionKey: connectionKey,
+        connectingSnapshot: connectingSnapshot,
+        dropExpired: dropExpired,
         normalizeDomain: normalizeDomain,
         formatAge: formatAge,
         sentence: sentence,

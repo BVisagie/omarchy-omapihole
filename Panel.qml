@@ -69,6 +69,10 @@ Panel {
     property string draftCaFile: ""
     property bool draftAllowInsecure: false
     property bool awaitingTest: false
+    // The settings the running test uses, and its id: only what was tested
+    // is saved, and only by the result for that test.
+    property var testedFields: null
+    property int testId: 0
     property bool settingsOpen: false
     // -1 means no chip is selected. The panel opens that way, so a stray
     // Enter or Space (e.g. typing when a hotkey opens it) cannot pause
@@ -78,7 +82,14 @@ Panel {
     property bool testOk: false
     // A blocked domain whose Allow button was pressed once; a second press
     // within Model.ALLOW_CONFIRM_MS adds it to the allowlist.
-    property string allowArmed: ""
+    // { domain, key }: the domain and the connection it was armed under.
+    property var allowArmed: null
+    readonly property string connectionKey: hostWidget ? hostWidget.connectionKey : ""
+    // A confirmation never carries over to other settings.
+    onConnectionKeyChanged: {
+        allowArmed = null
+        allowDisarm.stop()
+    }
 
     readonly property var chips: {
         if (shownState === "paused") return [{ id: "resume", label: tr("action.resume", "Resume") }]
@@ -164,16 +175,26 @@ Panel {
         testMessage = tr("setup.saved", "Saved.")
     }
 
-    function testConnection() {
-        if (!hostWidget || pinging) return
-        awaitingTest = true
-        testMessage = ""
-        hostWidget.pingWith({
+    function draftFields() {
+        return {
             url: draftUrl,
             passwordFile: draftPasswordFile,
             allowInsecure: draftAllowInsecure,
             caFile: draftCaFile
-        })
+        }
+    }
+
+    function sameFields(a, b) {
+        return !!a && !!b && a.url === b.url && a.passwordFile === b.passwordFile
+            && a.allowInsecure === b.allowInsecure && a.caFile === b.caFile
+    }
+
+    function testConnection() {
+        if (!hostWidget || pinging) return
+        awaitingTest = true
+        testMessage = ""
+        testedFields = draftFields()
+        testId = hostWidget.pingWith(testedFields)
     }
 
     function openSettings() {
@@ -192,6 +213,8 @@ Panel {
         testOk = false
         if (reason === "too-long")
             testMessage = tr("setup.pasteTooLong", "Not pasted: the clipboard holds more than 4 KB of text.")
+        else if (reason === "field-full")
+            testMessage = tr("setup.pasteFieldFull", "Not pasted: the field would hold more than 4096 characters.")
         else if (reason === "timeout")
             testMessage = tr("setup.pasteTimeout", "Not pasted: the clipboard did not answer in time.")
         else if (reason === "empty")
@@ -205,12 +228,22 @@ Panel {
     }
 
     onPingResultChanged: {
-        if (!awaitingTest || !pingResult) return
+        if (!awaitingTest || !pingResult || pingResult.id !== testId) return
         awaitingTest = false
         testOk = pingResult.ok === true
-        if (testOk) {
+        if (testOk && !sameFields(testedFields, draftFields())) {
+            // Saving now would store settings the test never tried.
+            testOk = false
+            testMessage = tr("setup.changedDuringTest", "Settings changed during the test. Test again.")
+        } else if (testOk) {
             testMessage = tr("setup.connected", "Connected and saved.")
-            saveDrafts()
+            hostWidget.persistSetup({
+                url: testedFields.url,
+                passwordFile: testedFields.passwordFile,
+                allowInsecure: testedFields.allowInsecure,
+                caFile: testedFields.caFile,
+                dashboardUrl: draftDashboardUrl
+            })
             // Saving identical settings changes nothing, so the widget would
             // not re-poll on its own (e.g. after fixing the password file).
             if (hostWidget) hostWidget.refreshFull()
@@ -249,15 +282,22 @@ Panel {
         chipIndex = next
     }
 
+    function isArmed(domain) {
+        return !!allowArmed && allowArmed.domain === domain && allowArmed.key === connectionKey
+    }
+
+    // The second press confirms only under the connection the first was
+    // made under, which is the one the domain was listed for.
     function pressAllow(domain) {
         if (!hostWidget) return
-        if (allowArmed === domain) {
-            allowArmed = ""
+        if (isArmed(domain)) {
+            var key = allowArmed.key
+            allowArmed = null
             allowDisarm.stop()
-            hostWidget.allow(domain)
+            hostWidget.allow(domain, key)
             return
         }
-        allowArmed = domain
+        allowArmed = { domain: domain, key: connectionKey }
         allowDisarm.restart()
     }
 
@@ -291,7 +331,7 @@ Panel {
     onOpenedChanged: if (opened) {
         settingsOpen = false
         chipIndex = -1
-        allowArmed = ""
+        allowArmed = null
         loadDrafts()
         Qt.callLater(function () { if (keyCatcher) keyCatcher.forceActiveFocus() })
     }
@@ -299,7 +339,7 @@ Panel {
     Timer {
         id: allowDisarm
         interval: Model.ALLOW_CONFIRM_MS
-        onTriggered: root.allowArmed = ""
+        onTriggered: root.allowArmed = null
     }
 
     KeyboardPanel {
@@ -853,7 +893,7 @@ Panel {
                                 Item {
                                     id: blockedRow
                                     required property string modelData
-                                    readonly property bool armed: root.allowArmed === modelData
+                                    readonly property bool armed: root.isArmed(modelData)
                                     width: parent.width
                                     height: Math.max(domainText.implicitHeight, allowBtn.implicitHeight)
 
@@ -864,7 +904,10 @@ Panel {
                                         anchors.rightMargin: Style.space(8)
                                         anchors.verticalCenter: parent.verticalCenter
                                         text: blockedRow.modelData
-                                        elide: Text.ElideRight
+                                        // While armed, the whole name: the part an ellipsis
+                                        // would hide is what tells two domains apart.
+                                        elide: blockedRow.armed ? Text.ElideNone : Text.ElideRight
+                                        wrapMode: blockedRow.armed ? Text.WrapAnywhere : Text.NoWrap
                                         color: copyArea.containsMouse ? Commons.Color.accent : root.popupFg
                                         font.family: root.fontFamily
                                         font.pixelSize: Style.font.body
@@ -890,7 +933,8 @@ Panel {
                                         fontSize: Style.font.caption
                                         verticalPadding: Style.space(2)
                                         tooltipText: blockedRow.armed
-                                            ? root.tr("action.confirmTip", "Click again to add to the Pi-hole allowlist")
+                                            ? Model.fill(root.tr("action.confirmTip", "Click again to add %1 to the Pi-hole allowlist"),
+                                                blockedRow.modelData)
                                             : root.tr("action.allowTip", "Allow this domain on the Pi-hole")
                                         onClicked: root.pressAllow(blockedRow.modelData)
                                     }

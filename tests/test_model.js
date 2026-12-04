@@ -347,7 +347,7 @@ test("responses from a previous API origin are discarded", () => {
   let snap = Model.applyHelperResult(Model.unconfiguredSnapshot(), {
     ok: true, state: "enabled", queries: { total: 1 }, history: historyPoints(6),
     recent_blocked: ["old.example"], fetched_at: 100
-  }, oldHost, oldHost);
+  }, oldHost, oldHost, oldHost);
   assert.equal(snap.origin, oldHost);
   assert.deepEqual(snap.recent_blocked, ["old.example"]);
 
@@ -355,10 +355,10 @@ test("responses from a previous API origin are discarded", () => {
   // late, then the new host's bar poll arrives.
   snap = Model.withoutExtras(snap);
   const late = { ok: true, state: "enabled", history: historyPoints(6), recent_blocked: ["old.example"], fetched_at: 110 };
-  assert.equal(Model.applyHelperResult(snap, late, oldHost, newHost), snap);
+  assert.equal(Model.applyHelperResult(snap, late, oldHost, newHost, oldHost), snap);
   snap = Model.applyHelperResult(snap, {
     ok: true, state: "enabled", queries: { total: 2 }, history: null, recent_blocked: [], fetched_at: 120
-  }, newHost, newHost);
+  }, newHost, newHost, newHost);
   assert.equal(snap.origin, newHost);
   assert.deepEqual(snap.recent_blocked, []);
   assert.equal(snap.history, null);
@@ -370,10 +370,74 @@ test("responses from a previous API origin are discarded", () => {
   assert.deepEqual(carried.recent_blocked, []);
 
   // Failures are tagged too, and an old-origin failure is ignored.
-  assert.equal(Model.applyHelperResult(snap, { ok: false, state: "offline", error: "x" }, oldHost, newHost), snap);
-  const failed = Model.applyHelperResult(snap, { ok: false, state: "offline", error: "x", fetched_at: 130 }, newHost, newHost);
+  assert.equal(Model.applyHelperResult(snap, { ok: false, state: "offline", error: "x" }, oldHost, newHost, oldHost), snap);
+  const failed = Model.applyHelperResult(snap, { ok: false, state: "offline", error: "x", fetched_at: 130 }, newHost, newHost, newHost);
   assert.equal(failed.state, "offline");
   assert.equal(failed.origin, newHost);
+});
+
+test("a result is tied to every setting it was fetched with", () => {
+  const env = { OMAPIHOLE_URL: "https://pi.hole", OMAPIHOLE_ALLOW_INSECURE: "0", OMAPIHOLE_CA_FILE: "", OMAPIHOLE_PASSWORD_FILE: "/p" };
+  const keyA = Model.connectionKey(env);
+  for (const field of Object.keys(env)) {
+    assert.notEqual(Model.connectionKey({ ...env, [field]: env[field] + "1" }), keyA, field);
+  }
+  assert.equal(Model.connectionKey({ ...env, OMAPIHOLE_DOMAIN: "x.example" }), keyA);
+
+  // Host A's numbers, then the settings change to B.
+  let snap = Model.applyHelperResult(Model.unconfiguredSnapshot(), {
+    ok: true, state: "enabled", queries: { total: 9 }, fetched_at: 100
+  }, keyA, keyA, "https://pi.hole");
+  const keyB = Model.connectionKey({ ...env, OMAPIHOLE_URL: "https://other.lan" });
+  snap = Model.connectingSnapshot(keyB);
+  assert.equal(Model.headerStatus(snap, 0, "https://other.lan"), "Connecting…");
+  assert.equal(Model.barLabel(snap, {}, 0), "—");
+  assert.equal(snap.queries, null);
+
+  // A late answer from A is dropped; B failing shows nothing of A's.
+  assert.equal(Model.applyHelperResult(snap, { ok: true, state: "disabled", fetched_at: 110 }, keyA, keyB, "https://pi.hole"), snap);
+  const failed = Model.applyHelperResult(snap, { ok: false, state: "offline", error: "x", fetched_at: 120 }, keyB, keyB, "https://other.lan");
+  assert.equal(failed.state, "offline");
+  assert.equal(failed.queries, null);
+  assert.equal(failed.blocking, false);
+
+  // The same URL with insecure TLS turned on is another connection.
+  const insecure = Model.connectionKey({ ...env, OMAPIHOLE_ALLOW_INSECURE: "1" });
+  assert.equal(Model.applyHelperResult(snap, { ok: true, state: "enabled" }, insecure, keyA, "https://pi.hole"), snap);
+
+  // A failure never keeps another connection's numbers, whatever the caller did.
+  const carried = Model.mergeSnapshot({ state: "enabled", queries: { total: 9 }, key: keyA },
+    { ok: false, state: "offline", key: keyB });
+  assert.equal(carried.queries, undefined);
+});
+
+test("waiting writes are capped and expire", () => {
+  let queue = [];
+  for (let i = 0; i < Model.MAX_QUEUED_WRITES; i++) {
+    queue = Model.queueAction(queue, { type: "allow", domain: "d" + i + ".example", at: 0 });
+  }
+  assert.equal(queue.length, Model.MAX_QUEUED_WRITES);
+  const refused = { type: "allow", domain: "late.example", at: 0 };
+  const full = Model.queueAction(queue, refused);
+  assert.equal(full.indexOf(refused), -1);
+  assert.equal(full.length, Model.MAX_QUEUED_WRITES);
+  // A read still queues behind them.
+  assert.equal(Model.queueAction(queue, { type: "bar" }).length, Model.MAX_QUEUED_WRITES + 1);
+
+  const old = { type: "pause", seconds: 30, at: 0 };
+  const fresh = { type: "allow", domain: "a.example", at: Model.WRITE_EXPIRY_MS };
+  const read = { type: "bar" };
+  assert.deepEqual(Model.dropExpired([old, fresh, read], Model.WRITE_EXPIRY_MS + 1), [fresh, read]);
+});
+
+test("only plain http(s) dashboard URLs reach the browser", () => {
+  assert.equal(Model.dashboardUrl({ dashboardUrl: "https://pi.hole/admin/" }), "https://pi.hole/admin/");
+  assert.equal(Model.dashboardUrl({ url: "http://pi.hole" }, "messages"), "http://pi.hole/admin/messages");
+  for (const bad of ["--remote-debugging-port=9222", "file:///etc/passwd", "javascript:alert(1)",
+    "https://admin:secret@pi.hole/admin/", "https:///admin"]) {
+    assert.equal(Model.dashboardUrl({ dashboardUrl: bad }), "", bad);
+  }
+  assert.equal(Model.dashboardUrl({ url: "https://admin:pw@pi.hole" }), "");
 });
 
 test("away from home hides the bar label and explains the tooltip", () => {
@@ -441,10 +505,10 @@ test("the blocked list says whose blocks it shows, and keeps that across bar pol
   assert.equal(Model.blockedHeading({ recent_scope: "network" }), "blocked on the network · click to copy");
   const full = Model.applyHelperResult(null, {
     ok: true, state: "enabled", history: [], recent_blocked: ["a.example"], recent_scope: "here", fetched_at: 1
-  }, "http://pi.hole", "http://pi.hole");
+  }, "http://pi.hole", "http://pi.hole", "http://pi.hole");
   const bar = Model.applyHelperResult(full, {
     ok: true, state: "enabled", history: null, recent_blocked: [], recent_scope: null, fetched_at: 2
-  }, "http://pi.hole", "http://pi.hole");
+  }, "http://pi.hole", "http://pi.hole", "http://pi.hole");
   assert.equal(bar.recent_scope, "here");
   assert.equal(Model.withoutExtras(bar).recent_scope, null);
 });
