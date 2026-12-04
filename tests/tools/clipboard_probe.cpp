@@ -19,6 +19,11 @@
 // answers and checks what lands in the field, and that a right click opens
 // no menu with a Paste item. (Qt Quick text items take no drops.)
 //
+// Last, it checks the field's memory bounds: at most 4096 characters, an
+// undo history emptied after a paste, on leaving the field and every 100
+// edits, including after thousands of pastes or edits, and never while an
+// input method is composing.
+//
 // Run from the repository root:
 //
 //   g++ -std=c++17 -fPIC tests/tools/clipboard_probe.cpp -o /tmp/clipboard_probe \
@@ -35,6 +40,9 @@
 // "SetupField 0 reads, 0 events" for every gesture.
 #include <QGuiApplication>
 #include <QClipboard>
+#include <QInputMethodEvent>
+#include <QQuickTextDocument>
+#include <QTextDocument>
 #include <QDir>
 #include <QFile>
 #include <QKeyEvent>
@@ -225,6 +233,95 @@ static int flickChecks(QQmlEngine &e) {
 
   return failures; }
 
+static int undoSteps(QObject *f) {
+  auto *doc = f->property("textDocument").value<QQuickTextDocument *>();
+  return doc ? doc->textDocument()->availableUndoSteps() : -1;
+}
+
+// The field's text and undo history stay bounded, however it is used.
+static int boundsChecks(Field &setup, const std::function<void()> &ask,
+                        const std::function<void(const char *)> &answer) {
+  int failures = 0;
+  QObject *f = setup.item;
+  // Let focus changes still queued from the earlier checks land first.
+  QCoreApplication::processEvents();
+  setup.window->requestActivate();
+  QCoreApplication::processEvents();
+  setup.item->forceActiveFocus();
+  auto check = [&](const char *name, bool ok, const QString &detail) {
+    failures += !ok;
+    printf("%-26s %s  %s\n", name, qPrintable(detail), ok ? "ok" : "FAIL");
+  };
+  f->setProperty("text", QString(5000, 'x'));
+  int len = f->property("text").toString().size();
+  check("cap on load", len == 4096, QString::number(len));
+  f->setProperty("text", QString(4090, 'x')); f->setProperty("cursorPosition", 4090);
+  ask(); answer("{\"ok\":true,\"text\":\"0123456789\"}");
+  check("paste past the cap", f->property("text").toString().size() == 4090, "field unchanged");
+
+  // Thousands of select-all pastes of 4000 characters.
+  const QByteArray a = "{\"ok\":true,\"text\":\"" + QByteArray(4000, 'a') + "\"}";
+  const QByteArray b = "{\"ok\":true,\"text\":\"" + QByteArray(4000, 'b') + "\"}";
+  int most = 0;
+  for (int i = 0; i < 8192; ++i) {
+    QMetaObject::invokeMethod(f, "selectAll");
+    ask(); answer(i % 2 ? b.constData() : a.constData());
+    most = qMax(most, undoSteps(f));
+  }
+  check("8192 pastes, undo steps", most == 0, QString::number(most));
+
+  // Thousands of ordinary edits: select all, type over it.
+  most = 0;
+  for (int i = 0; i < 8192; ++i) {
+    QMetaObject::invokeMethod(f, "selectAll");
+    key(setup, Qt::Key_X, Qt::NoModifier, i % 2 ? "x" : "y");
+    QCoreApplication::processEvents();
+    most = qMax(most, undoSteps(f));
+  }
+  // Typing over a selection is two steps: the removal and the insertion.
+  check("8192 edits, most undo steps", most > 0 && most <= 200, QString::number(most));
+
+  // A reset changes nothing visible, and also works on an empty field.
+  for (const QString &t : {QStringLiteral("http://pi.hole/admin"), QString()}) {
+    f->setProperty("text", "seed"); key(setup, Qt::Key_X, Qt::NoModifier, "x");
+    f->setProperty("text", t);
+    key(setup, Qt::Key_A, Qt::NoModifier, "a"); key(setup, Qt::Key_Backspace, Qt::NoModifier);
+    QMetaObject::invokeMethod(f, "select", Q_ARG(int, t.size()), Q_ARG(int, 0));
+    int before = undoSteps(f);
+    QMetaObject::invokeMethod(f, "resetHistory");
+    bool same = f->property("text").toString() == t && f->property("selectionStart").toInt() == 0
+                && f->property("selectionEnd").toInt() == t.size() && f->property("cursorPosition").toInt() == 0;
+    check(t.isEmpty() ? "reset, empty field" : "reset, same text", before > 0 && undoSteps(f) == 0 && same,
+          QString("%1 -> %2 steps").arg(before).arg(undoSteps(f)));
+  }
+
+  // Leaving the field empties the history.
+  f->setProperty("text", "http://pi.hole"); f->setProperty("cursorPosition", 14);
+  key(setup, Qt::Key_X, Qt::NoModifier, "x");
+  QQuickItem other(setup.window->contentItem());
+  other.setFocus(true); other.forceActiveFocus();
+  check("focus loss", undoSteps(f) == 0, QString::number(undoSteps(f)) + " steps");
+  setup.item->forceActiveFocus();
+
+  // The 100-edit reset waits while an input method is composing.
+  f->setProperty("text", ""); QMetaObject::invokeMethod(f, "resetHistory");
+  for (int i = 0; i < 99; ++i) key(setup, Qt::Key_X, Qt::NoModifier, "x");
+  QCoreApplication::processEvents();
+  QInputMethodEvent compose("nextpre", {});
+  compose.setCommitString("a");
+  QCoreApplication::sendEvent(f, &compose);
+  QCoreApplication::processEvents();
+  QString pre = f->property("preeditText").toString();
+  check("100th edit while composing", pre == "nextpre" && undoSteps(f) > 0, "preedit \"" + pre + "\"");
+  QInputMethodEvent done(QString(), {});
+  done.setCommitString("b");
+  QCoreApplication::sendEvent(f, &done);
+  QCoreApplication::processEvents();
+  check("reset once composed", undoSteps(f) == 0 && f->property("text").toString().endsWith("ab"),
+        QString::number(undoSteps(f)) + " steps");
+  return failures;
+}
+
 int main(int argc, char **argv) {
   if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM")) qputenv("QT_QPA_PLATFORM", "offscreen");
   QGuiApplication app(argc, argv);
@@ -349,48 +446,33 @@ int main(int argc, char **argv) {
   bool inserted = text == "http://pi.hole:8080/x";
   failures += !inserted;
   printf("answer ok      field \"%s\"  %s\n", qPrintable(text), inserted ? "ok" : "FAIL");
+  // A paste empties the undo history, so undo leaves it in place.
   QMetaObject::invokeMethod(f, "undo");
-  bool undone = f->property("text").toString() == "http://old/x";
-  failures += !undone;
-  printf("one undo       field \"%s\"  %s\n", qPrintable(f->property("text").toString()), undone ? "ok" : "FAIL");
-  // After undo, typing goes where the paste was.
+  bool kept0 = f->property("text").toString() == "http://pi.hole:8080/x";
+  failures += !kept0;
+  printf("undo after     field \"%s\"  %s\n", qPrintable(f->property("text").toString()), kept0 ? "ok" : "FAIL");
+  // Typing after a paste goes right after it.
   for (int at : {7, 0}) {
     f->setProperty("text", "http://old/x"); f->setProperty("cursorPosition", at);
     setup.item->setProperty("_pasting", false); key(setup, Qt::Key_V, Qt::ControlModifier);
     answer("{\"ok\":true,\"text\":\"bc\"}");
-    QMetaObject::invokeMethod(f, "undo");
     key(setup, Qt::Key_D, Qt::NoModifier, "d");
-    bool back = f->property("text").toString() == (at ? "http://dold/x" : "dhttp://old/x");
+    bool back = f->property("text").toString() == (at ? "http://bcdold/x" : "bcdhttp://old/x");
     failures += !back;
-    printf("undo@%d, type   \"%s\"  %s\n", at, qPrintable(f->property("text").toString()), back ? "ok" : "FAIL");
+    printf("paste@%d, type  \"%s\"  %s\n", at, qPrintable(f->property("text").toString()), back ? "ok" : "FAIL");
   }
-  // Typing then pasting: one undo takes back the paste, not the typing.
-  for (int at : {7, 0}) {
-    f->setProperty("text", "http://"); f->setProperty("cursorPosition", at);
-    key(setup, Qt::Key_A, Qt::NoModifier, "a");
-    setup.item->setProperty("_pasting", false); key(setup, Qt::Key_V, Qt::ControlModifier);
-    answer("{\"ok\":true,\"text\":\"bc\"}");
-    QString pasted = f->property("text").toString();
-    QMetaObject::invokeMethod(f, "undo");
-    QString want = at ? "http://a" : "ahttp://";
-    bool own = pasted == (at ? "http://abc" : "abchttp://") && f->property("text").toString() == want;
-    failures += !own;
-    printf("type@%d, paste  \"%s\", undo \"%s\"  %s\n", at, qPrintable(pasted),
-           qPrintable(f->property("text").toString()), own ? "ok" : "FAIL");
-  }
-  // Typing after undo, or after a CRLF the field shortens, must not land
-  // inside a surrogate pair.
+  // Typing after a CRLF the field shortens, or next to an emoji, must not
+  // land inside a surrogate pair.
   {
     const QString emoji = QString::fromUtf8("\xF0\x9F\x98\x80/password");
     f->setProperty("text", emoji); f->setProperty("cursorPosition", 0);
     setup.item->setProperty("_pasting", false); key(setup, Qt::Key_V, Qt::ControlModifier);
     answer("{\"ok\":true,\"text\":\"bc\"}");
-    QMetaObject::invokeMethod(f, "undo");
     key(setup, Qt::Key_D, Qt::NoModifier, "d");
     QString got = f->property("text").toString();
-    bool whole = got == "d" + emoji;
+    bool whole = got == "bcd" + emoji;
     failures += !whole;
-    printf("emoji undo     \"%s\"  %s\n", qPrintable(got), whole ? "ok" : "FAIL");
+    printf("emoji paste    \"%s\"  %s\n", qPrintable(got), whole ? "ok" : "FAIL");
     f->setProperty("text", emoji); f->setProperty("cursorPosition", 0);
     setup.item->setProperty("_pasting", false); key(setup, Qt::Key_V, Qt::ControlModifier);
     answer("{\"ok\":true,\"text\":\"a\\r\\n\"}");
@@ -420,5 +502,7 @@ int main(int argc, char **argv) {
   bool closed = f->property("text").toString() == text;
   failures += !closed;
   printf("answer late    field unchanged  %s\n", closed ? "ok" : "FAIL");
+  f->setProperty("readOnly", false);
+  failures += boundsChecks(setup, ask, answer);
   return failures ? 1 : 0;
 }

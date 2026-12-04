@@ -35,13 +35,20 @@ BarWidget {
     readonly property int refreshSeconds: coerced.refreshSeconds
     readonly property string dashboardTarget: Model.dashboardUrl(root.settings)
     readonly property string hostName: Model.hostLabel(apiOrigin)
+    // Which Pi-hole, how it is trusted, with which password. A result or a
+    // confirmation under another key belongs to other settings.
+    readonly property string connectionKey: Model.connectionKey(helperEnv(null))
 
     property var snapshot: Model.unconfiguredSnapshot()
     property double nowSec: Date.now() / 1000
     property var pendingActions: []
     property string inFlight: ""
-    // API origin the running request was started against; see applyHelperResult.
+    // The settings the running request was started under; see applyHelperResult.
     property string inFlightOrigin: ""
+    property string inFlightKey: ""
+    // The watchdog stopped the running helper.
+    property bool helperTimedOut: false
+    property int pingSeq: 0
     property bool zeroPollSent: false
     property var lastPing: null
     property bool pinging: false
@@ -125,16 +132,21 @@ BarWidget {
         enqueue({ type: "resume", boundEnv: helperEnv(null) })
     }
 
-    function allow(domain) {
+    // `key` is the connection the user confirmed under; if the settings
+    // changed since, the allow is not sent anywhere.
+    function allow(domain, key) {
         var clean = Model.normalizeDomain(domain)
-        if (!configured || !clean) return
+        if (!configured || !clean || key !== connectionKey) return
         enqueue({ type: "allow", domain: clean, boundEnv: helperEnv(null) })
     }
 
     function copyText(text) {
         var s = Model.trim(text)
-        if (!s) return
-        Util.execArgv(["wl-copy", "--", s])
+        if (!s || copyProc.running) return
+        // On stdin: wl-copy stays running as the clipboard owner, and its
+        // arguments are readable by every local user.
+        copyProc.pending = s
+        copyProc.running = true
         flash(Model.fill(tr("notice.copied", "Copied %1"), s), true)
     }
 
@@ -174,8 +186,8 @@ BarWidget {
     // Peers on other monitors take the snapshot and the 429 backoff, so an
     // open panel elsewhere does not keep polling into the limit.
     function adoptSnapshot(next, backoff) {
-        // A peer may still be finishing a request to the previous host.
-        if (!next || !configured || next.origin !== apiOrigin) return
+        // A peer may still be finishing a request under the previous settings.
+        if (!next || !configured || next.key !== connectionKey) return
         snapshot = next
         zeroPollSent = false
         if (backoff) {
@@ -184,10 +196,14 @@ BarWidget {
         }
     }
 
+    // Returns the test's id: lastPing carries it, so a result is matched to
+    // the test that asked for it.
     function pingWith(fields) {
+        pingSeq += 1
         pinging = true
         lastPing = null
-        enqueue({ type: "ping", env: fields || {} })
+        enqueue({ type: "ping", env: fields || {}, id: pingSeq })
+        return pingSeq
     }
 
     function ping() {
@@ -249,7 +265,14 @@ BarWidget {
             return
         }
         if (helperProc.running) {
-            pendingActions = Model.queueAction(pendingActions, action)
+            if (Model.isWriteAction(action) && action.at === undefined) action.at = Date.now()
+            var next = Model.queueAction(pendingActions, action)
+            if (Model.isWriteAction(action) && next.indexOf(action) < 0) {
+                if (action.type === "ping") pinging = false
+                flash(tr("notice.queueFull", "Too many actions are waiting. Try again in a moment."), false)
+                return
+            }
+            pendingActions = next
             return
         }
         startAction(action)
@@ -261,34 +284,51 @@ BarWidget {
         else if (action.type === "full") argv = [helperPath, "status"]
         else if (action.type === "pause") argv = [helperPath, "pause", String(action.seconds)]
         else if (action.type === "resume") argv = [helperPath, "resume"]
-        else if (action.type === "allow") argv = [helperPath, "allow", String(action.domain)]
+        else if (action.type === "allow") argv = [helperPath, "allow"]
         else if (action.type === "ping") argv = [helperPath, "ping"]
         else return
         // A write runs against the settings in force when it was asked for,
         // even if another host was saved while it waited in the queue.
-        var env = action.boundEnv || helperEnv(action)
+        var bound = action.boundEnv || helperEnv(action)
+        var env = {}
+        for (var k in bound) env[k] = bound[k]
+        // The domain goes in the environment: argv is readable by every
+        // local user.
+        if (action.type === "allow") env.OMAPIHOLE_DOMAIN = String(action.domain)
         inFlight = action.type
         inFlightOrigin = env.OMAPIHOLE_URL
+        inFlightKey = Model.connectionKey(env)
+        inFlightPing = action.type === "ping" ? action.id : 0
+        helperTimedOut = false
         helperProc.command = argv
         helperProc.environment = env
         helperProc.running = true
+        // The helper's own deadline, plus 5 s.
+        watchdog.interval = (action.type === "bar" ? 12000 : 20000) + 5000
+        watchdog.restart()
     }
+
+    property int inFlightPing: 0
 
     function applyHelperOutput(raw) {
         var incoming = Model.parseHelperJson(raw)
+        var missing = helperTimedOut ? "helper timed out" : "malformed helper output"
         // A ping tests draft settings, possibly for another host. It reports
         // to the setup form only and must not repaint the live widget.
         if (inFlight === "ping") {
             lastPing = incoming
-                ? { ok: incoming.ok === true, error: incoming.error, state: incoming.state }
-                : { ok: false, error: "malformed helper output", state: "failed" }
+                ? { ok: incoming.ok === true, error: incoming.error, state: incoming.state, id: inFlightPing }
+                : { ok: false, error: missing, state: "failed", id: inFlightPing }
             pinging = false
             return
         }
+        // Made under settings no longer in force: no backoff, notice or
+        // repaint from it.
+        if (inFlightKey !== connectionKey) return
         var result = incoming || {
             ok: false,
             state: "failed",
-            error: "malformed helper output",
+            error: missing,
             fetched_at: Date.now() / 1000
         }
         if (result.rate_limited === true) {
@@ -302,8 +342,7 @@ BarWidget {
             if (result.action) flash(Model.allowNotice(result.action, root.loc), result.action.ok === true)
             else if (result.error) flash(result.error, false)
         }
-        // Dropped when the URL changed while this request was running.
-        var next = Model.applyHelperResult(snapshot, result, inFlightOrigin, apiOrigin)
+        var next = Model.applyHelperResult(snapshot, result, inFlightKey, connectionKey, inFlightOrigin)
         if (next === snapshot) return
         snapshot = next
         if (result.ok === true) zeroPollSent = false
@@ -313,12 +352,15 @@ BarWidget {
     }
 
     function drainQueue() {
-        var queue = pendingActions
+        var queue = Model.dropExpired(pendingActions, Date.now())
+        if (queue.length < pendingActions.length)
+            flash(tr("notice.expired", "An action waited too long and was dropped."), false)
         // A timed poll queued before a 429 answer waits out the backoff too.
         while (queue.length > 0 && queue[0].timed === true && !timedPollAllowed()) queue = queue.slice(1)
         pendingActions = queue.length > 1 ? queue.slice(1) : []
         inFlight = ""
         inFlightOrigin = ""
+        inFlightKey = ""
         if (queue.length > 0) startAction(queue[0])
     }
 
@@ -337,14 +379,18 @@ BarWidget {
     // First save from the setup form: fetch everything at once rather than
     // leaving the open panel without a sparkline until the 60s full timer.
     onConfiguredChanged: if (configured && opened) enqueue({ type: "full" })
-    onApiOriginChanged: {
+    // Nothing from the previous settings is shown under the new ones: not
+    // the state, numbers or extras, nor a rate-limit backoff.
+    onConnectionKeyChanged: {
         zeroPollSent = false
+        backoffSeconds = 0
+        backoffUntil = 0
         if (!configured) snapshot = Model.unconfiguredSnapshot()
         else {
-            // History and recent blocks belong to the previous host.
-            snapshot = Model.withoutExtras(snapshot)
+            snapshot = Model.connectingSnapshot(connectionKey)
             settingsDebounce.restart()
         }
+        shareSnapshot()
     }
 
     implicitWidth: button.implicitWidth
@@ -383,12 +429,49 @@ BarWidget {
             waitForEnd: true
             onStreamFinished: root.applyHelperOutput(text)
         }
+        // The queue moves on only from here, once the helper has exited.
         onExited: function () {
+            watchdog.stop()
+            killTimer.stop()
             if (root.inFlight === "ping" && root.pinging && !root.lastPing)
-                root.lastPing = { ok: false, error: "helper exited", state: "failed" }
-            root.pinging = false
+                root.lastPing = { ok: false, error: root.helperTimedOut ? "helper timed out" : "helper exited",
+                                  state: "failed", id: root.inFlightPing }
+            // A refresh finishing ahead of a queued test leaves it testing.
+            if (root.inFlight === "ping") root.pinging = false
             Qt.callLater(root.drainQueue)
         }
+    }
+
+    // A helper still running 5 s past its own deadline is stopped: SIGTERM,
+    // which it answers by killing its curl, then SIGKILL.
+    Timer {
+        id: watchdog
+        onTriggered: {
+            if (!helperProc.running) return
+            root.helperTimedOut = true
+            helperProc.signal(15)
+            killTimer.restart()
+        }
+    }
+
+    Timer {
+        id: killTimer
+        interval: 2000
+        onTriggered: if (helperProc.running) helperProc.signal(9)
+    }
+
+    Process {
+        id: copyProc
+        property string pending: ""
+        command: ["wl-copy"]
+        stdinEnabled: true
+        onStarted: {
+            write(pending)
+            pending = ""
+            // Closes stdin, so wl-copy takes what it was given.
+            stdinEnabled = false
+        }
+        onExited: stdinEnabled = true
     }
 
     Timer {

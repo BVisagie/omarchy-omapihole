@@ -74,6 +74,8 @@ class FakeHttp:
                 assert "password" not in payload
         if step.get("error"):
             return None, "", step["error"]
+        if "text" in step:
+            return step.get("status", 200), step["text"], None
         body_obj = step.get("json")
         text = "" if body_obj is None else json.dumps(body_obj)
         return step.get("status", 200), text, None
@@ -126,6 +128,10 @@ class HelperTests(unittest.TestCase):
         self.session_path.parent.mkdir(parents=True, exist_ok=True)
         self.session_path.write_text(json.dumps(record) + "\n", encoding="utf-8")
         os.chmod(self.session_path, 0o600)
+
+    def run_allow(self, domain, http):
+        self.env["OMAPIHOLE_DOMAIN"] = domain
+        return self.run_cmd("allow", http=http)
 
     def read_session(self):
         return json.loads(self.session_path.read_text(encoding="utf-8"))
@@ -503,12 +509,12 @@ class HelperTests(unittest.TestCase):
 
         seen = {}
 
-        def fake_run(cmd, **kwargs):
+        def fake_run(cmd, payload, timeout, pass_fds):
             seen["cmd"] = list(cmd)
-            return mock.Mock(returncode=0, stdout="{}\n200", stderr="")
+            return 0, b"{}\n200", b""
 
         fresh = load_helper()  # run_cmd swapped this module's http_exchange
-        with mock.patch.object(fresh.subprocess, "run", side_effect=fake_run):
+        with mock.patch.object(fresh, "run_child", side_effect=fake_run):
             fresh.http_exchange("GET", "https://pi.hole/api/x", {}, None, False, str(ca))
         self.assertEqual(seen["cmd"][seen["cmd"].index("--cacert") + 1], str(ca))
         self.assertNotIn("-k", seen["cmd"])
@@ -549,7 +555,7 @@ class HelperTests(unittest.TestCase):
     def test_allow_adds_exact_domain_and_returns_full_status(self):
         created = {"processed": {"success": [{"item": "ads.example.com"}], "errors": []}}
         http = FakeHttp(self.allow_script(201, created))
-        result = self.run_cmd("allow", "Ads.Example.com.", http=http)
+        result = self.run_allow("Ads.Example.com.", http)
         self.assertEqual(result["state"], "enabled")
         self.assertEqual(
             result["action"],
@@ -570,14 +576,14 @@ class HelperTests(unittest.TestCase):
             }
         }
         http = FakeHttp(self.allow_script(201, dup))
-        result = self.run_cmd("allow", "ads.example.com", http=http)
+        result = self.run_allow("ads.example.com", http)
         self.assertEqual(result["state"], "enabled")
         self.assertEqual(result["action"]["code"], "already")
         self.assertTrue(result["action"]["ok"])
 
     def test_allow_rejection_keeps_state(self):
         http = FakeHttp(self.allow_script(400, {"error": {"message": "Invalid domain"}}))
-        result = self.run_cmd("allow", "ads.example.com", http=http)
+        result = self.run_allow("ads.example.com", http)
         self.assertEqual(result["state"], "enabled")
         self.assertFalse(result["action"]["ok"])
         self.assertEqual(result["action"]["code"], "failed")
@@ -587,22 +593,22 @@ class HelperTests(unittest.TestCase):
         for bad in ("", "ads example.com", "-ads.example.com", "a/b", "x" * 254):
             buf = io.StringIO()
             with mock.patch("sys.stderr", buf), self.assertRaises(SystemExit) as raised:
-                self.mod.dispatch(["omapihole", "allow", bad], self.env)
+                self.mod.dispatch(["omapihole", "allow"], dict(self.env, OMAPIHOLE_DOMAIN=bad))
             self.assertEqual(raised.exception.code, 2, bad)
 
     def test_sid_never_appears_on_curl_argv(self):
         seen = {}
 
-        def fake_run(cmd, **kwargs):
+        def fake_run(cmd, payload, timeout, pass_fds):
             seen["cmd"] = list(cmd)
             header_arg = cmd[cmd.index("-H") + 1]
             self.assertTrue(header_arg.startswith("@/dev/fd/"))
             fd = int(header_arg.rsplit("/", 1)[1])
-            self.assertIn(fd, kwargs["pass_fds"])
+            self.assertIn(fd, pass_fds)
             seen["headers"] = os.read(fd, 4096).decode("utf-8")
-            return mock.Mock(returncode=0, stdout='{"ok":1}\n200', stderr="")
+            return 0, b'{"ok":1}\n200', b""
 
-        with mock.patch.object(self.mod.subprocess, "run", side_effect=fake_run):
+        with mock.patch.object(self.mod, "run_child", side_effect=fake_run):
             status, text, err = self.mod.http_exchange(
                 "GET", "http://pi.hole/api/x", {"X-FTL-SID": "secret-sid"}, None, False
             )
@@ -823,11 +829,11 @@ class HelperTests(unittest.TestCase):
     def test_curl_is_limited_to_http_and_bounded_size(self):
         seen = {}
 
-        def fake_run(cmd, **kwargs):
+        def fake_run(cmd, payload, timeout, pass_fds):
             seen["cmd"] = list(cmd)
-            return mock.Mock(returncode=0, stdout="x" * (self.mod.MAX_RESPONSE_BYTES + 100) + "\n200", stderr="")
+            return 0, b"x" * (self.mod.MAX_RESPONSE_BYTES + 100) + b"\n200", b""
 
-        with mock.patch.object(self.mod.subprocess, "run", side_effect=fake_run):
+        with mock.patch.object(self.mod, "run_child", side_effect=fake_run):
             status, _text, err = self.mod.http_exchange("GET", "http://pi.hole/api/x", {}, None, False)
         cmd = seen["cmd"]
         self.assertEqual(cmd[cmd.index("--proto") + 1], "=http,https")
@@ -887,6 +893,86 @@ class HelperTests(unittest.TestCase):
         self.assertTrue(result["ok"])
         self.assertIsNone(result["updates"])
         self.assertIsNone(result["warnings"])
+
+    def test_a_transport_failure_skips_the_remaining_extras(self):
+        # Each extra would otherwise wait out its own timeout.
+        http = FakeHttp(
+            [
+                {"status": 200, "json": fixture("auth_valid_passwordless.json")},
+                {"status": 200, "json": fixture("summary.json")},
+                {"status": 200, "json": fixture("blocking_enabled.json")},
+                {"error": "connection timed out"},
+            ]
+        )
+        result = self.run_cmd("status", http=http)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["state"], "enabled")
+        self.assertIsNone(result["history"])
+        self.assertEqual(result["recent_blocked"], [])
+        self.assertEqual(len(http.calls), 4)
+
+    def test_deeply_nested_json_is_a_failed_status_not_a_crash(self):
+        http = FakeHttp([{"status": 200, "text": "[" * 100000}])
+        result = self.run_cmd("status", "--bar", http=http)
+        self.assertEqual(result["state"], "failed")
+        self.assertEqual(result["error"], "malformed JSON from Pi-hole")
+
+    def test_a_session_that_cannot_be_written_is_a_failed_status(self):
+        self.write_password()
+        http = FakeHttp(
+            [
+                {"status": 401, "json": fixture("auth_required.json")},
+                {"status": 200, "json": fixture("auth_login_ok.json")},
+            ]
+        )
+        with mock.patch.object(self.mod.os, "rename", side_effect=OSError(28, "No space left on device")):
+            result = self.run_cmd("status", "--bar", http=http)
+        self.assertEqual(result["state"], "failed")
+        self.assertTrue(result["error"].startswith("cannot write session state"))
+        self.assertEqual([p.name for p in (self.state / "omapihole").iterdir()], ["lock"])
+
+    def test_an_unexpected_error_still_answers_in_json(self):
+        with mock.patch.object(self.mod, "dispatch", side_effect=RuntimeError("boom")), \
+                mock.patch("sys.stderr", io.StringIO()):
+            result = self.run_cmd("status", "--bar")
+        self.assertEqual(result["state"], "failed")
+
+    def test_urls_with_a_user_name_or_password_are_refused(self):
+        for url in ("https://admin:secret@pi.hole", "http://admin@pi.hole/admin"):
+            self.env["OMAPIHOLE_URL"] = url
+            http = FakeHttp([])
+            result = self.run_cmd("status", "--bar", http=http)
+            self.assertEqual(result["state"], "failed", url)
+            self.assertEqual(http.calls, [])
+        self.assertTrue(self.mod.valid_origin("https://[fd00::1]/pihole"))
+        self.assertTrue(self.mod.valid_origin("http://pi.hole:8080"))
+
+    def test_an_unsafe_session_file_is_removed_unsent(self):
+        self.write_session("http://pi.hole", "stolen-sid")
+        os.chmod(self.session_path, 0o666)
+        http = FakeHttp(
+            [
+                {"status": 200, "json": fixture("auth_valid_passwordless.json"), "expect": {"has_sid": False}},
+                {"status": 200, "json": fixture("summary.json")},
+                {"status": 200, "json": fixture("blocking_enabled.json")},
+            ]
+        )
+        self.run_cmd("status", "--bar", http=http)
+        self.assertTrue(all("stolen-sid" not in json.dumps(c["headers"]) for c in http.calls))
+        self.assertFalse(self.session_path.exists())
+
+    def test_a_session_with_an_option_like_origin_is_never_sent(self):
+        self.write_session("--config=/nonexistent/curlrc", "sid-x")
+        http = FakeHttp(
+            [
+                {"status": 200, "json": fixture("auth_valid_passwordless.json"), "expect": {"has_sid": False}},
+                {"status": 200, "json": fixture("summary.json")},
+                {"status": 200, "json": fixture("blocking_enabled.json")},
+            ]
+        )
+        self.run_cmd("status", "--bar", http=http)
+        self.assertTrue(all(c["url"].startswith("http://pi.hole/") for c in http.calls))
+        self.assertFalse(self.session_path.exists())
 
     def test_an_oversized_or_odd_sid_is_never_stored_or_sent(self):
         self.write_password()
@@ -954,7 +1040,7 @@ class HelperTests(unittest.TestCase):
                 {"status": 429, "json": fixture("auth_429_rate_limit.json")},
             ]
         )
-        result = self.run_cmd("allow", "ads.example.com", http=http)
+        result = self.run_allow("ads.example.com", http)
         self.assertEqual(result["state"], "failed")
         self.assertTrue(result["rate_limited"])
         self.assertEqual(len(http.calls), 2)
@@ -1001,9 +1087,11 @@ class ClipboardTests(unittest.TestCase):
         self.addCleanup(self.tmpdir.cleanup)
         self.bin = Path(self.tmpdir.name) / "bin"
         self.bin.mkdir()
-        # Only the fake on PATH, so its scripts name other tools in full. No
-        # OMAPIHOLE_URL: a paste works before setup.
-        self.env = {"PATH": str(self.bin)}
+        # The helper looks only in its tool folders; here that is the fake,
+        # so its scripts name other tools in full. No OMAPIHOLE_URL: a paste
+        # works before setup.
+        self.mod.TOOL_PATH = str(self.bin)
+        self.env = {}
 
     def fake_wl_paste(self, body):
         path = self.bin / "wl-paste"

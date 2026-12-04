@@ -94,5 +94,76 @@ test("writes carry the settings in force when they were asked for", () => {
   for (const type of ["pause", "resume", "allow"]) {
     assert.match(code, new RegExp(`enqueue\\(\\{ type: "${type}"[^}]*boundEnv: helperEnv\\(null\\) \\}\\)`), `${type} is not bound`);
   }
-  assert.match(code, /var env = action\.boundEnv \|\| helperEnv\(action\)/);
+  assert.match(code, /var bound = action\.boundEnv \|\| helperEnv\(action\)/);
+});
+
+test("a result is dropped before any side effect when the settings changed", () => {
+  const code = source("BarWidget.qml");
+  const fn = code.slice(code.indexOf("function applyHelperOutput"), code.indexOf("function drainQueue"));
+  const guard = fn.indexOf("if (inFlightKey !== connectionKey) return");
+  assert.ok(guard > 0, "no connection guard");
+  for (const effect of ["Model.nextBackoff", "flash(", "snapshot = next"]) {
+    assert.ok(fn.indexOf(effect) > guard, `${effect} runs before the guard`);
+  }
+  assert.match(code, /next\.key !== connectionKey/, "peers adopt by connection key");
+  assert.match(code, /onConnectionKeyChanged:[\s\S]*Model\.connectingSnapshot\(connectionKey\)/);
+});
+
+test("Allow confirms only under the connection it was armed under", () => {
+  const panel = source("Panel.qml");
+  assert.match(panel, /allowArmed = \{ domain: domain, key: connectionKey \}/);
+  assert.match(panel, /allowArmed\.key === connectionKey/);
+  assert.match(panel, /hostWidget\.allow\(domain, key\)/);
+  assert.match(panel, /onConnectionKeyChanged: \{\s*allowArmed = null/);
+  assert.match(source("BarWidget.qml"), /key !== connectionKey\) return/);
+  // While armed, the row shows the whole domain.
+  assert.match(panel, /elide: blockedRow\.armed \? Text\.ElideNone/);
+});
+
+test("Test connection saves exactly what it tested, from its own result", () => {
+  const panel = source("Panel.qml");
+  assert.match(panel, /pingResult\.id !== testId/);
+  assert.match(panel, /testId = hostWidget\.pingWith\(testedFields\)/);
+  assert.match(panel, /!sameFields\(testedFields, draftFields\(\)\)/);
+  const onResult = panel.slice(panel.indexOf("onPingResultChanged"), panel.indexOf("function isArmed"));
+  assert.doesNotMatch(onResult, /saveDrafts\(\)/);
+  assert.match(onResult, /url: testedFields\.url/);
+});
+
+test("no private text goes on a process's argv", () => {
+  const widget = source("BarWidget.qml");
+  assert.doesNotMatch(widget, /execArgv\(\["wl-copy"/);
+  assert.match(widget, /command: \["wl-copy"\]/);
+  assert.match(widget, /write\(pending\)/);
+  assert.match(widget, /argv = \[helperPath, "allow"\]/);
+  assert.match(widget, /env\.OMAPIHOLE_DOMAIN = /);
+});
+
+test("a stuck helper is stopped, and the queue moves only once it has exited", () => {
+  const widget = source("BarWidget.qml");
+  assert.match(widget, /helperProc\.signal\(15\)/);
+  assert.match(widget, /helperProc\.signal\(9\)/);
+  const calls = widget.match(/drainQueue\)/g) || [];
+  assert.equal(calls.length, 1, "drainQueue is started from one place");
+  const onExited = widget.slice(widget.indexOf("onExited: function"));
+  assert.match(onExited.slice(0, 600), /Qt\.callLater\(root\.drainQueue\)/);
+});
+
+test("setup fields cap their text and empty their undo history", () => {
+  const field = source("SetupField.qml");
+  assert.match(field, /readonly property int maxChars: 4096/);
+  assert.match(field, /remove\(maxChars, length\)/);
+  // Two assignments that each change the text: one equal to it does nothing.
+  assert.match(field, /text = t === "" \? " " : ""\s*\n\s*text = t/);
+  assert.match(field, /onActiveFocusChanged:[\s\S]*Qt\.inputMethod\.commit\(\)[\s\S]*resetHistory\(\)/);
+  assert.match(field, /if \(preeditText !== ""\) return/);
+  assert.match(field, /pasteFailed\("field-full"\)/);
+  // A composition is committed before the paste target is taken.
+  assert.match(field, /function boundedPaste\(\) \{[^}]*\}?[\s\S]*?Qt\.inputMethod\.commit\(\)\s*\n\s*_pasting = true/);
+});
+
+test("only the test's own exit ends Testing…", () => {
+  const widget = source("BarWidget.qml");
+  assert.match(widget, /if \(root\.inFlight === "ping"\) root\.pinging = false/);
+  assert.doesNotMatch(widget, /^\s*root\.pinging = false$/m);
 });
