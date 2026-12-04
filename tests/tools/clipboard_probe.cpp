@@ -292,7 +292,8 @@ int main(int argc, char **argv) {
     check("drag selects", prop("selectedText").toString() == "hello");
     QPointF at7 = charAt(setup, 7);
     mouse(setup, P, L, L, at7); mouse(setup, R, L, none, at7);
-    mouse(setup, P, L, L, at7); mouse(setup, D, L, L, at7); mouse(setup, R, L, none, at7);
+    mouse(setup, P, L, L, at7); mouse(setup, D, L, L, at7);
+    mouse(setup, M, Qt::NoButton, L, at7 + QPointF(1, 0)); mouse(setup, R, L, none, at7 + QPointF(1, 0));
     check("double-click selects a word", prop("selectedText").toString() == "world");
     f->setProperty("readOnly", true); setup.item->setFocus(false);
     mouse(setup, P, L, L, at3); mouse(setup, R, L, none, at3);

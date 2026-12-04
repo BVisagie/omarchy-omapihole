@@ -141,7 +141,10 @@ TextArea {
         }
         onCanceled: { selecting = false; preventStealing = false }
         onDoubleClicked: (mouse) => {
-            if (mouse.button === Qt.LeftButton && !root.readOnly) root.selectWord()
+            if (mouse.button !== Qt.LeftButton || root.readOnly) return
+            root.selectWord()
+            // Keep the word: a move before release would select by character.
+            selecting = false
         }
     }
 
