@@ -126,7 +126,7 @@ OmaPihole talks only to the Pi-hole you configure, through `curl`, limited to HT
 
 What it keeps on disk: the Pi-hole session ID and the host it belongs to, in `~/.local/state/omapihole/session` (mode 600). A session saved for one Pi-hole is never sent to another, and **Test connection** uses a throwaway session that it logs out of afterwards. Only the helper reads the password, and it sends it only to the Pi-hole, to log in. The password and the session ID reach `curl` on its standard input and a pipe, never on its command line, where other local users could read them.
 
-The setup form reads the clipboard only when you paste into it with Ctrl+V or Shift+Insert, and then through the helper's `wl-paste`: at most 4 KB of text within 2 seconds, or nothing. Middle-click paste and the right-click menu are off in those fields.
+The setup form reads the clipboard only when you paste into it with Ctrl+V or Shift+Insert, and then through the helper's `wl-paste`. The helper accepts at most 4 KB of text read within 2 seconds, or nothing. No mouse button pastes into those fields, and the right-click menu is off.
 
 ## Update
 
