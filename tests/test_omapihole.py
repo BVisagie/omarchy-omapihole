@@ -118,9 +118,13 @@ class HelperTests(unittest.TestCase):
     def session_path(self):
         return self.state / "omapihole" / "session"
 
-    def write_session(self, origin, sid):
+    def write_session(self, origin, sid, insecure=False, ca_file="", trust=True):
+        """trust=False writes the older format, without TLS settings."""
+        record = {"origin": origin, "sid": sid}
+        if trust:
+            record.update(insecure=insecure, ca_file=ca_file)
         self.session_path.parent.mkdir(parents=True, exist_ok=True)
-        self.session_path.write_text(json.dumps({"origin": origin, "sid": sid}) + "\n", encoding="utf-8")
+        self.session_path.write_text(json.dumps(record) + "\n", encoding="utf-8")
         os.chmod(self.session_path, 0o600)
 
     def read_session(self):
@@ -625,6 +629,86 @@ class HelperTests(unittest.TestCase):
             self.assertNotEqual(call["headers"].get("X-FTL-SID"), "old-sid")
         self.assertFalse(self.session_path.exists())
 
+    def foreign_session_script(self, logout=True):
+        """Status on http://pi.hole after a session saved elsewhere."""
+        steps = [{"status": 200, "json": {}, "expect": {"method": "DELETE", "path": "/api/auth"}}] if logout else []
+        return steps + [
+            {"status": 200, "json": fixture("auth_valid_passwordless.json"), "expect": {"has_sid": False}},
+            {"status": 200, "json": fixture("summary.json")},
+            {"status": 200, "json": fixture("blocking_enabled.json")},
+        ]
+
+    def test_another_hosts_session_is_logged_out_with_its_own_tls_settings(self):
+        # Verified there; insecure TLS here must not reach the old session.
+        self.env["OMAPIHOLE_URL"] = "https://pi.hole"
+        self.env["OMAPIHOLE_ALLOW_INSECURE"] = "1"
+        self.write_session("https://old.lan", "old-sid", insecure=False)
+        http = FakeHttp(self.foreign_session_script())
+        result = self.run_cmd("status", "--bar", http=http)
+        self.assertEqual(result["state"], "enabled")
+        self.assertEqual(http.calls[0]["url"], "https://old.lan/api/auth")
+        self.assertEqual(http.calls[0]["headers"].get("X-FTL-SID"), "old-sid")
+        self.assertFalse(http.calls[0]["insecure"])
+        self.assertEqual(http.calls[0]["ca_file"], "")
+        self.assertTrue(all(c["insecure"] for c in http.calls[1:]))
+
+    def test_another_hosts_session_is_logged_out_with_its_ca_file(self):
+        ca = Path(self.tmpdir.name) / "old-ca.crt"
+        ca.write_text("-----BEGIN CERTIFICATE-----\n", encoding="utf-8")
+        self.env["OMAPIHOLE_URL"] = "https://pi.hole"
+        self.env["OMAPIHOLE_ALLOW_INSECURE"] = "1"
+        self.write_session("https://old.lan", "old-sid", ca_file=str(ca))
+        http = FakeHttp(self.foreign_session_script())
+        self.run_cmd("status", "--bar", http=http)
+        self.assertEqual(http.calls[0]["url"], "https://old.lan/api/auth")
+        self.assertFalse(http.calls[0]["insecure"])
+        self.assertEqual(http.calls[0]["ca_file"], str(ca))
+
+    def test_a_session_whose_ca_file_is_gone_is_dropped_unsent(self):
+        self.write_session("https://old.lan", "old-sid", ca_file=str(Path(self.tmpdir.name) / "gone.crt"))
+        http = FakeHttp(self.foreign_session_script(logout=False))
+        self.run_cmd("status", "--bar", http=http)
+        self.assertTrue(all(c["headers"].get("X-FTL-SID") != "old-sid" for c in http.calls))
+        self.assertFalse(self.session_path.exists())
+
+    def test_a_session_without_tls_settings_is_dropped_unsent(self):
+        self.write_session("https://old.lan", "old-sid", trust=False)
+        http = FakeHttp(self.foreign_session_script(logout=False))
+        result = self.run_cmd("status", "--bar", http=http)
+        self.assertEqual(result["state"], "enabled")
+        self.assertTrue(all(c["headers"].get("X-FTL-SID") != "old-sid" for c in http.calls))
+        self.assertFalse(self.session_path.exists())
+
+    def test_a_session_from_before_tls_changed_is_not_reused_here(self):
+        # Same host, but verification turned off since the session was made.
+        self.env["OMAPIHOLE_URL"] = "https://pi.hole"
+        self.write_session("https://pi.hole", "old-sid", insecure=False)
+        self.env["OMAPIHOLE_ALLOW_INSECURE"] = "1"
+        http = FakeHttp(self.foreign_session_script())
+        self.run_cmd("status", "--bar", http=http)
+        self.assertEqual(http.calls[0]["headers"].get("X-FTL-SID"), "old-sid")
+        self.assertFalse(http.calls[0]["insecure"])
+        for call in http.calls[1:]:
+            self.assertNotEqual(call["headers"].get("X-FTL-SID"), "old-sid")
+
+    def test_a_saved_session_records_its_tls_settings(self):
+        self.env["OMAPIHOLE_URL"] = "https://pi.hole"
+        self.env["OMAPIHOLE_ALLOW_INSECURE"] = "1"
+        self.write_password()
+        http = FakeHttp(
+            [
+                {"status": 401, "json": fixture("auth_required.json")},
+                {"status": 200, "json": fixture("auth_login_ok.json")},
+                {"status": 200, "json": fixture("summary.json")},
+                {"status": 200, "json": fixture("blocking_enabled.json")},
+            ]
+        )
+        self.run_cmd("status", "--bar", http=http)
+        self.assertEqual(
+            self.read_session(),
+            {"origin": "https://pi.hole", "sid": "vFA+EP4MQ5JJvJg+3Q2Jnw=", "insecure": True, "ca_file": ""},
+        )
+
     def test_session_without_origin_is_never_sent(self):
         self.session_path.parent.mkdir(parents=True, exist_ok=True)
         self.session_path.write_text("legacy-sid\n", encoding="utf-8")
@@ -641,7 +725,10 @@ class HelperTests(unittest.TestCase):
         result = self.run_cmd("status", "--bar", http=http)
         self.assertEqual(result["state"], "enabled")
         self.assertTrue(all(c["headers"].get("X-FTL-SID") != "legacy-sid" for c in http.calls))
-        self.assertEqual(self.read_session(), {"origin": "http://pi.hole", "sid": "vFA+EP4MQ5JJvJg+3Q2Jnw="})
+        self.assertEqual(
+            self.read_session(),
+            {"origin": "http://pi.hole", "sid": "vFA+EP4MQ5JJvJg+3Q2Jnw=", "insecure": False, "ca_file": ""},
+        )
 
     def ping_script(self):
         return [
@@ -661,7 +748,9 @@ class HelperTests(unittest.TestCase):
         self.assertTrue(result["ok"])
         self.assertTrue(all(c["headers"].get("X-FTL-SID") != "live-sid" for c in http.calls))
         self.assertEqual(http.calls[-1]["headers"].get("X-FTL-SID"), "vFA+EP4MQ5JJvJg+3Q2Jnw=")
-        self.assertEqual(self.read_session(), {"origin": "http://pi.hole", "sid": "live-sid"})
+        self.assertEqual(
+            self.read_session(), {"origin": "http://pi.hole", "sid": "live-sid", "insecure": False, "ca_file": ""}
+        )
 
     def test_ping_to_a_draft_host_leaves_the_stored_session_alone(self):
         self.write_password()
@@ -672,7 +761,9 @@ class HelperTests(unittest.TestCase):
         self.assertTrue(result["ok"])
         self.assertTrue(all(c["url"].startswith("http://typo.example/") for c in http.calls))
         self.assertTrue(all(c["headers"].get("X-FTL-SID") != "live-sid" for c in http.calls))
-        self.assertEqual(self.read_session(), {"origin": "http://pi.hole", "sid": "live-sid"})
+        self.assertEqual(
+            self.read_session(), {"origin": "http://pi.hole", "sid": "live-sid", "insecure": False, "ca_file": ""}
+        )
 
     def test_blocked_list_keeps_plain_domains_only(self):
         http = FakeHttp(
