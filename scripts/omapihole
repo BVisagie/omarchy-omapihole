@@ -372,11 +372,18 @@ def read_password_file(path):
     return data.decode("utf-8", "replace").rstrip(" \t\r\n"), None
 
 
+def session_trust(ctx):
+    """The TLS settings a session is made, used and logged out with."""
+    return {"insecure": bool(ctx["insecure"]), "ca_file": ctx.get("ca_file") or ""}
+
+
 def read_session(ctx):
-    """Return (origin, sid) from the session file, or None.
+    """Return (origin, sid, trust) from the session file, or None.
 
     A file without an origin (written before sessions were keyed to their
-    host) returns None: nothing says which Pi-hole it belongs to.
+    host) returns None: nothing says which Pi-hole it belongs to. trust is
+    None when the file does not say which TLS settings the session was made
+    with (written before sessions were keyed to them).
     """
     try:
         data, _st = _read_owned_regular_file(ctx["session_file"])
@@ -390,18 +397,25 @@ def read_session(ctx):
         return None
     origin = record.get("origin")
     sid = record.get("sid")
-    if isinstance(origin, str) and isinstance(sid, str) and SID_RE.match(sid):
-        return origin, sid
-    return None
+    if not (isinstance(origin, str) and isinstance(sid, str) and SID_RE.match(sid)):
+        return None
+    insecure, ca_file = record.get("insecure"), record.get("ca_file")
+    trust = None
+    if isinstance(insecure, bool) and isinstance(ca_file, str):
+        trust = {"insecure": insecure, "ca_file": ca_file}
+    return origin, sid, trust
+
+
+def session_is_ours(ctx, record):
+    """The saved session was made for this Pi-hole with these TLS settings."""
+    return bool(record) and record[0] == ctx["origin"] and record[2] == session_trust(ctx)
 
 
 def load_sid(ctx):
     if ctx.get("ephemeral"):
         return ctx.get("sid") or ""
     record = read_session(ctx)
-    if record and record[0] == ctx["origin"]:
-        return record[1]
-    return ""
+    return record[1] if session_is_ours(ctx, record) else ""
 
 
 def remove_session_file(ctx):
@@ -429,7 +443,8 @@ def save_sid(ctx, sid):
     os.makedirs(directory, mode=0o700, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix="session.", dir=directory)
     try:
-        os.write(fd, (dumps({"origin": ctx["origin"], "sid": sid}) + "\n").encode("utf-8"))
+        record = dict(session_trust(ctx), origin=ctx["origin"], sid=sid)
+        os.write(fd, (dumps(record) + "\n").encode("utf-8"))
         os.fchmod(fd, 0o600)
         os.close(fd)
         fd = -1
@@ -443,13 +458,23 @@ def save_sid(ctx, sid):
 
 
 def retire_foreign_session(ctx):
-    """Log out a session saved for another host there; never send it here."""
+    """Log out a session saved for another host, or other TLS settings.
+
+    It is logged out where it was made, with the TLS settings it was made
+    with, and never sent here. A session that does not record them is only
+    dropped: the Pi-hole times it out.
+    """
     record = read_session(ctx)
-    if record and record[0] == ctx["origin"]:
+    if session_is_ours(ctx, record):
         return
-    if record:
+    trust = record[2] if record else None
+    # The CA file it was verified with is gone, so it cannot be verified the
+    # same way: leave the session to time out instead.
+    if trust and trust["ca_file"] and not trust["insecure"] and not os.path.isfile(trust["ca_file"]):
+        trust = None
+    if trust is not None:
         try:
-            request(dict(ctx, origin=record[0]), "DELETE", "/api/auth", sid=record[1])
+            request(dict(ctx, origin=record[0], **trust), "DELETE", "/api/auth", sid=record[1])
         except HelperError:
             pass
     remove_session_file(ctx)
