@@ -25,6 +25,7 @@ All notable changes to OmaPihole. The format follows [Keep a Changelog](https://
 
 - The bar mark looked blurry and blocky on fractional display scales; it is now drawn with Qt's curve renderer and stays crisp.
 - After a URL change, or when **Test connection** checked a draft URL, the saved session ID was sent to the other host. Sessions are now tied to their host, and **Test connection** uses a throwaway session.
+- After a URL change, the old Pi-hole's session was logged out with the new Pi-hole's TLS settings, so turning on **Allow insecure TLS** for the new one sent the old session ID without a certificate check. Sessions now record the TLS settings they were made with, are logged out with those, and are not reused after the TLS settings change. A session saved before this change is dropped without a request, and OmaPihole logs in once more.
 - A valid saved session let **Test connection** pass with a wrong password file.
 - The same blocked domain could be listed more than once.
 - A pause, resume or allow that waited behind another request used the settings saved by the time it ran, so saving another host meanwhile sent it to that host. It now goes to the host it was asked for.
