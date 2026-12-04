@@ -13,9 +13,9 @@ import qs.Ui
 //
 // An explicit paste would still read the whole transfer inside the shell, and
 // the clipboard owner can send without end or stall. So no paste is native:
-// Ctrl+V and Shift+Insert ask the helper, which reads at most 4 KB within 2
-// seconds, or nothing. Middle-click paste and the context menu's Paste, which
-// read in the shell, are switched off. (Qt Quick text items take no drops.)
+// Ctrl+V and Shift+Insert ask the helper, which accepts at most 4 KB read
+// within 2 seconds, or nothing. No mouse button pastes, and the context menu's
+// Paste is switched off. (Qt Quick text items take no drops.)
 TextArea {
     id: root
 
@@ -102,10 +102,50 @@ TextArea {
     }
     ContextMenu.menu: null
 
-    // Takes the middle button, which would paste the primary selection.
+    // Every mouse press lands here, so the editor never holds the mouse.
+    // Qt's editor pastes the primary selection on any middle release it gets,
+    // even one whose press it never saw: a left drag out of the field, then a
+    // middle click, would paste in the shell. Left-button editing is done here
+    // instead. A mouse selection no longer reaches the primary selection.
     MouseArea {
         anchors.fill: parent
-        acceptedButtons: Qt.MiddleButton
+        acceptedButtons: Qt.AllButtons
+        cursorShape: Qt.IBeamCursor
+
+        property bool selecting: false
+
+        onPressed: (mouse) => {
+            if (mouse.button !== Qt.LeftButton || root.readOnly) return
+            // As Qt does: a mouse drag selects, so the panel's Flickable may
+            // not take it; a touch drag still scrolls the panel.
+            preventStealing = mouse.source === Qt.MouseEventNotSynthesized
+            // A click while composing commits the text first.
+            if (root.preeditText !== "") Qt.inputMethod.commit()
+            var focused = root.activeFocus
+            root.forceActiveFocus(Qt.MouseFocusReason)
+            var at = root.positionAt(mouse.x, mouse.y)
+            if (mouse.modifiers & Qt.ShiftModifier) root.moveCursorSelection(at, TextEdit.SelectCharacters)
+            else root.cursorPosition = at
+            // As Qt does: a press on a focused field reopens the input panel.
+            if (focused) Qt.inputMethod.show()
+            selecting = true
+        }
+        onPositionChanged: (mouse) => {
+            if (selecting) root.moveCursorSelection(root.positionAt(mouse.x, mouse.y), TextEdit.SelectCharacters)
+        }
+        onReleased: (mouse) => {
+            if (mouse.button !== Qt.LeftButton) return
+            selecting = false
+            // Else the Flickable skips the next press before it gets here.
+            preventStealing = false
+        }
+        onCanceled: { selecting = false; preventStealing = false }
+        onDoubleClicked: (mouse) => {
+            if (mouse.button !== Qt.LeftButton || root.readOnly) return
+            root.selectWord()
+            // Keep the word: a move before release would select by character.
+            selecting = false
+        }
     }
 
     Process {

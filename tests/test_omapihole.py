@@ -949,6 +949,20 @@ class ClipboardTests(unittest.TestCase):
         self.fake_wl_paste("exec /usr/bin/yes")
         self.assertEqual(self.paste(), {"ok": False, "error": "too-long"})
 
+    def test_reads_no_more_than_one_byte_past_the_limit(self):
+        # Popen's own read of its error pipe returns nothing when wl-paste starts.
+        real_read, got = os.read, []
+
+        def read(fd, n):
+            data = real_read(fd, n)
+            got.append(len(data))
+            return data
+
+        self.fake_wl_paste("exec /usr/bin/yes")
+        with mock.patch.object(self.mod.os, "read", read):
+            self.assertEqual(self.paste(), {"ok": False, "error": "too-long"})
+        self.assertEqual(sum(got), self.mod.MAX_PASTE_BYTES + 1)
+
     def test_a_copy_that_stalls_times_out(self):
         self.fake_wl_paste('printf abc; exec /usr/bin/sleep 30')
         self.assertEqual(self.paste(), {"ok": False, "error": "timeout"})
