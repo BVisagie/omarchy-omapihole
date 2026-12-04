@@ -77,7 +77,11 @@ test("a paste reads the clipboard only through the bounded helper", () => {
   assert.match(field, /event\.matches\(StandardKey\.Paste\)\)\s*return\s*event\.accepted = true\s*root\.boundedPaste\(\)/);
   assert.match(field, /command:\s*\[root\.helperPath, "clipboard"\]/);
   assert.match(field, /ContextMenu\.menu:\s*null/, "the default text menu has a native Paste");
-  assert.match(field, /MouseArea\s*\{[^}]*acceptedButtons:\s*Qt\.MiddleButton[^}]*\}/, "middle-click pastes natively");
+  // Qt's editor pastes on any middle release it gets, so it must get no mouse
+  // event at all: one MouseArea over the field takes every button.
+  assert.match(field, /MouseArea\s*\{[^}]*anchors\.fill:\s*parent[^}]*acceptedButtons:\s*Qt\.AllButtons/,
+    "the editor can receive a middle release");
+  assert.doesNotMatch(field, /propagateComposedEvents|accepted\s*=\s*false/, "a mouse event can fall through to the editor");
   for (const name of files) {
     assert.doesNotMatch(source(name), /\.paste\(\)|\bclipboard\.text\b/i, `${name} reads the clipboard natively`);
   }
