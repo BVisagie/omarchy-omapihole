@@ -29,10 +29,21 @@ All notable changes to OmaPihole. The format follows [Keep a Changelog](https://
 - A valid saved session let **Test connection** pass with a wrong password file.
 - The same blocked domain could be listed more than once.
 - A pause, resume or allow that waited behind another request used the settings saved by the time it ran, so saving another host meanwhile sent it to that host. It now goes to the host it was asked for.
+- After a change of Pi-hole or TLS settings, the widget kept showing the previous connection's blocking state and numbers under the new one, and a late answer made with the old settings could still land. It now shows "Connecting…" until the new settings answer, and drops anything made under other settings.
+- **Test connection** saved the form as it was when the test ended, so a change made during the test (such as turning on **Allow insecure TLS**) was saved untested. It now saves exactly what it tested, or asks you to test again.
+- A response that was not valid UTF-8, deeply nested JSON, or a failed session write made the helper crash, and the widget showed "malformed helper output". These are now ordinary failures with a reason.
+- Waiting pauses, resumes and allows had no limit. At most 8 wait, for at most 60 seconds, and one refused or dropped shows a notice.
 
 ### Security
 
 - `curl` is limited to HTTP and HTTPS and to 1 MB per response, and a URL with any other scheme is refused.
+- The helper no longer inherits your settings. `curl` runs from the system folders with `-q` (no `~/.curlrc`), an environment of its own (no proxy, CA bundle or TLS key-log variables), `--max-redirs 0`, `--noproxy '*'`, `--globoff` and `--url`, so nothing you configured for `curl` can follow a redirect with the session ID, weaken certificate checks or multiply requests. A transfer `curl` reports as failed is a failure even if it got a status. The helper runs as `/usr/bin/python3 -I`, and `wl-paste` gets only what reaching the compositor takes.
+- A run has a deadline: 12 seconds for a bar refresh, 20 otherwise, including the wait for the session lock. A transport failure skips the panel extras still to come. The widget stops a helper still running 5 seconds later, and `curl` and `wl-paste` die with it.
+- The state folder must be a real folder of yours that only you can write; the lock and session file are reached through it, and never through a symlink. A session file others could write, or one naming an unsafe address, is deleted unsent. The password and session files are opened so that a FIFO can't stall the helper.
+- URLs with a user name or password are refused, and the dashboard opens only for a plain `http(s)` URL.
+- A copied domain goes to `wl-copy` on its standard input, and **Allow** passes the domain to the helper in its environment, not on a command line other local users can read.
+- **Allow**'s second click counts only under the settings the first was made under, and the domain is shown in full while it waits.
+- The setup fields hold at most 4096 characters, and empty their undo history after a paste, on focus loss and every 100 edits (never while an input method is composing), so repeated pastes can't grow the shell's memory.
 - Blocked domains, history and error text from the Pi-hole are validated and bounded before they reach the panel.
 - The setup fields never read the clipboard until you paste. Before Qt 6.12.1, a writable Qt text field reads every new clipboard offer, even one never pasted; the fields are now built on a text area, which does not, and stay read-only unless the setup form is showing.
 - A paste into a setup field accepts at most 4 KB of clipboard text read within 2 seconds, or nothing, so a clipboard owner that sends without end or stalls can no longer hang the shell. Ctrl+V and Shift+Insert hand the read to the helper's `wl-paste`, which reads at most one byte past that limit. No mouse button pastes, and the text context menu is off: both would read inside the shell. Qt pastes the primary selection on a middle release even after a left drag out of the field, so the fields now handle every mouse button themselves. A mouse selection in them no longer becomes the primary selection, and a click while composing with an input method commits the text first.
