@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 """OmaPihole helper: the only process that talks to Pi-hole.
 
 QML never sees a SID or the app password. This script reads a mode-600
@@ -8,28 +8,41 @@ for usage errors.
 
 It also reads the clipboard for a paste into the setup form (`clipboard`), so
 the shell never reads an unbounded transfer itself.
+
+Nothing from the shell's environment configures it: it runs in isolated
+system Python, and runs curl and wl-paste from the system folders with an
+environment of its own. It stays single-threaded: a child is set to die with
+the thread that started it (PR_SET_PDEATHSIG).
 """
 
 from __future__ import annotations
 
+import ctypes
 import fcntl
 import json
 import math
 import os
 import re
+import secrets
 import selectors
 import shutil
 import signal
 import stat
 import subprocess
 import sys
-import tempfile
 import time
+import traceback
 import urllib.parse
 
 USER_AGENT = "omapihole/0.3"
-CONNECT_TIMEOUT = "3"
-MAX_TIME = "8"
+CONNECT_TIMEOUT = 3.0
+MAX_TIME = 8.0
+# Whole-run limits. The widget stops a helper still running 5 s after these.
+BAR_SECONDS = 12.0
+RUN_SECONDS = 20.0
+# Where curl and wl-paste come from, whatever the shell's PATH says.
+TOOL_PATH = "/usr/bin:/bin"
+PR_SET_PDEATHSIG = 1
 MAX_SECRET_BYTES = 8192
 # Pi-hole answers are a few kB; anything far larger is not a Pi-hole.
 MAX_RESPONSE_BYTES = 1000000
@@ -40,7 +53,7 @@ MAX_DOMAINS = 10
 SID_RE = re.compile(r"^[A-Za-z0-9+/=_.-]{1,256}$")
 TWO_FA_MSG = "this Pi-hole has 2FA; use an app password, not the web password."
 DEFAULT_PASSWORD_FILE = "~/.config/omapihole/password"
-USAGE = "usage: omapihole status [--bar] | pause <seconds> | resume | allow <domain> | ping | clipboard"
+USAGE = "usage: omapihole status [--bar] | pause <seconds> | resume | allow (domain in OMAPIHOLE_DOMAIN) | ping | clipboard"
 # A setup field takes a URL or a path; PATH_MAX is 4096.
 MAX_PASTE_BYTES = 4096
 PASTE_SECONDS = 2.0
@@ -81,21 +94,109 @@ def rate_limited(payload):
     return FailedError(message, {"rate_limited": True})
 
 
+# The whole run's deadline (time.monotonic()), set by run().
+_deadline = None
+
+
+def remaining():
+    return float("inf") if _deadline is None else _deadline - time.monotonic()
+
+
+_libc = ctypes.CDLL(None, use_errno=True)
+
+
+def _die_with(parent):
+    """preexec_fn: the child dies with the helper, even on SIGKILL.
+
+    If the helper died before prctl took effect, the child has already been
+    handed to another parent, so it exits instead of running unwatched.
+    """
+    def setup():
+        if _libc.prctl(PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0) != 0 or os.getppid() != parent:
+            os._exit(127)
+    return setup
+
+
+def spawn(argv, env, **kwargs):
+    """Start a child in its own process group, tied to this process."""
+    # preexec_fn is safe here: the helper never starts a thread.
+    return subprocess.Popen(
+        argv, env=env, start_new_session=True, preexec_fn=_die_with(os.getpid()), **kwargs  # noqa: PLW1509
+    )
+
+
+def end_child(proc):
+    """Kill a child's whole group unless it has been reaped, then reap it.
+
+    A reaped child's PID may already belong to another process, so it is
+    never signalled.
+    """
+    if proc.returncode is None:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        proc.wait()
+
+
+def tool(name):
+    return shutil.which(name, path=TOOL_PATH)
+
+
+def curl_env():
+    # Nothing from the shell: no proxies, CA overrides, key logs or config.
+    return {"PATH": TOOL_PATH, "LC_ALL": "C.UTF-8"}
+
+
+# Tests replace this.
+def run_child(cmd, payload, timeout, pass_fds):
+    """Run curl. Return (returncode, stdout bytes, stderr bytes); None on timeout."""
+    proc = spawn(
+        cmd,
+        curl_env(),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        pass_fds=pass_fds,
+    )
+    try:
+        out, err = proc.communicate(input=payload, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return None
+    finally:
+        end_child(proc)
+    return proc.returncode, out, err
+
+
 # Tests replace this. Production talks to curl.
 def http_exchange(method, url, headers, body, insecure, ca_file=None):
     """Return (status:int|None, text:str, error:str|None).
 
     status is None on a transport failure (timeout, TLS, refused).
     """
+    budget = min(MAX_TIME, remaining())
+    if budget < 0.5:
+        return None, "", "connection timed out"
+    curl = tool("curl")
+    if not curl:
+        return None, "", "curl not found"
+    # -q first: no ~/.curlrc. Nothing the user configured for curl may
+    # follow a redirect, use a proxy, expand the URL or weaken TLS here.
     cmd = [
-        "curl",
+        curl,
+        "-q",
         "-sS",
+        "--globoff",
+        "--max-redirs",
+        "0",
+        "--noproxy",
+        "*",
         "-X",
         method,
         "--connect-timeout",
-        CONNECT_TIMEOUT,
+        "%.1f" % min(CONNECT_TIMEOUT, budget),
         "--max-time",
-        MAX_TIME,
+        "%.1f" % budget,
         "--proto",
         "=http,https",
         "--max-filesize",
@@ -110,7 +211,7 @@ def http_exchange(method, url, headers, body, insecure, ca_file=None):
     header_lines = ["%s: %s" % (key, value) for key, value in headers.items()]
     if body is not None:
         header_lines.append("Content-Type: application/json")
-        payload = body if isinstance(body, str) else json.dumps(body)
+        payload = (body if isinstance(body, str) else json.dumps(body)).encode("utf-8")
         cmd.extend(["--data-binary", "@-"])
     else:
         payload = None
@@ -127,34 +228,32 @@ def http_exchange(method, url, headers, body, insecure, ca_file=None):
             os.write(write_fd, ("\n".join(header_lines) + "\n").encode("utf-8"))
         finally:
             os.close(write_fd)
-        cmd.extend(["-H", "@/dev/fd/%d" % read_fd, url])
-        proc = subprocess.run(
-            cmd, capture_output=True, text=True, input=payload, pass_fds=(read_fd,), check=False
-        )
-    except FileNotFoundError:
-        return None, "", "curl not found"
+        # --url: a URL is never read as an option.
+        cmd.extend(["-H", "@/dev/fd/%d" % read_fd, "--url", url])
+        done = run_child(cmd, payload, budget + 1, (read_fd,))
     except OSError as exc:
         return None, "", str(exc)
     finally:
         os.close(read_fd)
+    if done is None:
+        return None, "", "connection timed out"
+    returncode, out, err = done
 
-    stdout = proc.stdout or ""
-    stderr = (proc.stderr or "").strip()
+    # Invalid UTF-8 can only be in the body; JSON parsing then decides.
+    stdout = (out or b"").decode("utf-8", "replace")
+    stderr = (err or b"").decode("utf-8", "replace").strip()
     if len(stdout) > MAX_RESPONSE_BYTES + 16:
         return None, "", "response too large"
     body_text, sep, code_s = stdout.rpartition("\n")
     if not sep:
         body_text, code_s = "", stdout.strip()
 
-    status = None
-    if code_s.isdigit():
-        status = int(code_s)
-        if status == 0:
-            status = None
-
+    # A failed transfer can still report a status, with a cut-off body.
+    if returncode != 0:
+        return None, "", classify_curl(returncode, stderr)
+    status = int(code_s) if code_s.isdigit() and int(code_s) != 0 else None
     if status is None:
-        return None, body_text, classify_curl(proc.returncode, stderr)
-
+        return None, body_text, classify_curl(returncode, stderr)
     return status, body_text, None
 
 
@@ -186,12 +285,14 @@ def state_dir(env):
     return os.path.join(xdg, "omapihole")
 
 
-def session_path(env):
-    return os.path.join(state_dir(env), "session")
+SESSION_NAME = "session"
+LOCK_NAME = "lock"
+ORIGIN_RE = re.compile(r"^https?://[^/?#\s@]+(/[^?#\s]*)?$", re.IGNORECASE)
 
 
-def lock_path(env):
-    return os.path.join(state_dir(env), "lock")
+def valid_origin(origin):
+    """http(s), a host, no user name or password; a path prefix may follow."""
+    return bool(ORIGIN_RE.match(origin or ""))
 
 
 def expand_path(path):
@@ -265,7 +366,7 @@ def parse_json_body(text):
         return {}
     try:
         data = json.loads(raw)
-    except ValueError:
+    except (ValueError, RecursionError):
         raise FailedError("malformed JSON from Pi-hole") from None
     if data is None:
         return {}
@@ -331,15 +432,16 @@ def request(ctx, method, path, body=None, sid=None):
     return status, payload
 
 
-def _read_owned_regular_file(path, max_bytes=MAX_SECRET_BYTES):
+def _read_owned_regular_file(path, max_bytes=MAX_SECRET_BYTES, dir_fd=None):
     """Read a secret file through one file descriptor.
 
     Opens with O_NOFOLLOW so a symlink swapped in after a separate stat()
-    can't redirect the read, then validates the *descriptor* (not the path)
-    is a regular file owned by us before reading a bounded amount from it.
+    can't redirect the read, and O_NONBLOCK so a FIFO can't hold the open.
+    Then validates the *descriptor* (not the path) is a regular file owned by
+    us before reading a bounded amount from it.
     Raises OSError, including FileNotFoundError, on any failure.
     """
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dir_fd)
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
@@ -386,18 +488,25 @@ def read_session(ctx):
     with (written before sessions were keyed to them).
     """
     try:
-        data, _st = _read_owned_regular_file(ctx["session_file"])
+        data, st = _read_owned_regular_file(SESSION_NAME, dir_fd=ctx["state_fd"])
+    except FileNotFoundError:
+        return None
     except OSError:
+        # Not a private regular file of ours: never used, never sent.
+        remove_session_file(ctx)
+        return None
+    if st.st_mode & 0o077:
+        remove_session_file(ctx)
         return None
     try:
         record = json.loads(data.decode("utf-8", "replace"))
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     if not isinstance(record, dict):
         return None
     origin = record.get("origin")
     sid = record.get("sid")
-    if not (isinstance(origin, str) and isinstance(sid, str) and SID_RE.match(sid)):
+    if not (isinstance(origin, str) and valid_origin(origin) and isinstance(sid, str) and SID_RE.match(sid)):
         return None
     insecure, ca_file = record.get("insecure"), record.get("ca_file")
     trust = None
@@ -420,7 +529,7 @@ def load_sid(ctx):
 
 def remove_session_file(ctx):
     try:
-        os.remove(ctx["session_file"])
+        os.unlink(SESSION_NAME, dir_fd=ctx["state_fd"])
     except OSError:
         pass
 
@@ -439,22 +548,26 @@ def save_sid(ctx, sid):
     if not sid:
         drop_sid(ctx)
         return
-    directory = os.path.dirname(ctx["session_file"])
-    os.makedirs(directory, mode=0o700, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix="session.", dir=directory)
+    # A fresh private file under a random name, renamed over the session:
+    # all inside the checked state folder, by its descriptor.
+    dfd = ctx["state_fd"]
+    tmp = "session.%s" % secrets.token_hex(8)
+    data = (dumps(dict(session_trust(ctx), origin=ctx["origin"], sid=sid)) + "\n").encode("utf-8")
     try:
-        record = dict(session_trust(ctx), origin=ctx["origin"], sid=sid)
-        os.write(fd, (dumps(record) + "\n").encode("utf-8"))
-        os.fchmod(fd, 0o600)
-        os.close(fd)
-        fd = -1
-        os.rename(tmp, ctx["session_file"])
-        tmp = None
-    finally:
-        if fd >= 0:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=dfd)
+        try:
+            view = memoryview(data)
+            while view:
+                view = view[os.write(fd, view):]
+        finally:
             os.close(fd)
-        if tmp and os.path.exists(tmp):
-            os.remove(tmp)
+        os.rename(tmp, SESSION_NAME, src_dir_fd=dfd, dst_dir_fd=dfd)
+    except OSError as exc:
+        try:
+            os.unlink(tmp, dir_fd=dfd)
+        except OSError:
+            pass
+        raise FailedError("cannot write session state (%s)" % exc) from exc
 
 
 def retire_foreign_session(ctx):
@@ -720,11 +833,7 @@ def collect_status(ctx, full):
     recent, scope = [], None
     updates = warnings = None
     if full:
-        try:
-            history = map_history(api(ctx, "GET", "/api/history"))
-        except HelperError as exc:
-            stop_on(exc)
-            history = None
+        history = optional(ctx, "/api/history", map_history)
         recent, scope = recent_blocks(ctx)
         updates = optional(ctx, "/api/info/version", map_updates)
         warnings = optional(ctx, "/api/info/messages/count", map_warning_count)
@@ -744,22 +853,27 @@ def collect_status(ctx, full):
     )
 
 
-def stop_on(exc):
+def stop_on(exc, ctx=None):
     """A panel extra may fail quietly, except for auth or a rate limit.
 
     Those end the whole status, so the panel shows setup or the widget
-    backs off instead of making more requests into the limit.
+    backs off instead of making more requests into the limit. A transport
+    failure skips the extras still to come, which would each wait again.
     """
     if isinstance(exc, AuthError) or exc.extra.get("rate_limited"):
         raise exc
+    if ctx is not None and isinstance(exc, OfflineError):
+        ctx["extras_off"] = True
 
 
 def optional(ctx, path, mapper):
     """A panel extra: its failure must not fail the status."""
+    if ctx.get("extras_off"):
+        return None
     try:
         return mapper(api(ctx, "GET", path))
     except HelperError as exc:
-        stop_on(exc)
+        stop_on(exc, ctx)
         return None
 
 
@@ -817,6 +931,8 @@ def recent_blocks(ctx):
     an empty answer falls back to the network-wide list.
     Returns (domains, "here" | "network" | None).
     """
+    if ctx.get("extras_off"):
+        return [], None
     try:
         addr = api(ctx, "GET", "/api/info/client").get("remote_addr")
         if isinstance(addr, str) and IP_RE.match(addr):
@@ -825,11 +941,13 @@ def recent_blocks(ctx):
             if here:
                 return here, "here"
     except HelperError as exc:
-        stop_on(exc)
+        stop_on(exc, ctx)
+    if ctx.get("extras_off"):
+        return [], None
     try:
         network = map_recent_blocked(api(ctx, "GET", "/api/stats/recent_blocked?count=10"))
     except HelperError as exc:
-        stop_on(exc)
+        stop_on(exc, ctx)
         return [], None
     return network, "network" if network else None
 
@@ -919,17 +1037,22 @@ def read_clipboard(env):
     paste, so the read is bounded here: at most MAX_PASTE_BYTES within
     PASTE_SECONDS, or nothing.
     """
-    wl_paste = shutil.which("wl-paste", path=env.get("PATH") or os.defpath)
+    wl_paste = tool("wl-paste")
     if not wl_paste:
         return {"ok": False, "error": "unavailable"}
+    # Only what reaching the compositor takes. wl-paste runs `cat` for the
+    # transfer, found on this PATH.
+    child_env = {"PATH": TOOL_PATH}
+    for key in ("WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XDG_RUNTIME_DIR"):
+        if env.get(key):
+            child_env[key] = env[key]
     try:
-        proc = subprocess.Popen(
+        proc = spawn(
             [wl_paste, "--no-newline", "--type", "text"],
+            child_env,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
-            env=dict(env),
-            start_new_session=True,
         )
     except OSError:
         return {"ok": False, "error": "unavailable"}
@@ -964,14 +1087,9 @@ def read_clipboard(env):
                     error = "empty"
     finally:
         sel.close()
-        if proc.returncode is None:
-            # Not reaped yet, so the group ID is still wl-paste's own. The
-            # group also takes anything it started that holds the pipe.
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except OSError:
-                pass
-            proc.wait()
+        # The group also takes the `cat` wl-paste started, and anything else
+        # that holds the pipe.
+        end_child(proc)
         proc.stdout.close()
     if error:
         return {"ok": False, "error": error}
@@ -993,34 +1111,68 @@ def build_ctx(env):
         "origin": origin,
         "password_file": password_file,
         "insecure": parse_allow_insecure(env.get("OMAPIHOLE_ALLOW_INSECURE")),
-        "session_file": session_path(env),
         "env": env,
     }
 
 
-def with_lock(env, fn):
+def open_state_dir(env):
+    """The state folder's descriptor, once it is known to be private.
+
+    It must be a real folder (not a symlink), owned by us, that no one else
+    can write to. Everything in it is then reached through this descriptor,
+    so the path can't be swapped underneath.
+    """
     directory = state_dir(env)
     try:
         os.makedirs(directory, mode=0o700, exist_ok=True)
-        fd = os.open(lock_path(env), os.O_CREAT | os.O_RDWR, 0o600)
+        dfd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     except OSError as exc:
-        raise FailedError("cannot write session state (%s)" % exc) from exc
+        raise FailedError("cannot use session state folder %s (%s)" % (directory, exc)) from exc
+    st = os.fstat(dfd)
+    if st.st_uid != os.getuid() or st.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+        os.close(dfd)
+        raise FailedError("%s must be your own folder, writable only by you" % directory)
+    return dfd
+
+
+def with_lock(env, fn):
+    dfd = open_state_dir(env)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        return fn()
-    finally:
         try:
-            fcntl.flock(fd, fcntl.LOCK_UN)
-        except OSError:
-            pass
-        os.close(fd)
+            fd = os.open(
+                LOCK_NAME,
+                os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                0o600,
+                dir_fd=dfd,
+            )
+        except OSError as exc:
+            raise FailedError("cannot write session state (%s)" % exc) from exc
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+                raise FailedError("session lock is not a file of yours")
+            # Another request holds it at most until its own deadline.
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if remaining() <= 0.1:
+                        raise FailedError("busy: another request is still running") from None
+                    time.sleep(0.05)
+            return fn(dfd)
+        finally:
+            os.close(fd)
+    finally:
+        os.close(dfd)
 
 
-def dispatch(argv, env):
+def dispatch(argv, env, state_fd=None):
     args = list(argv[1:])
     command = args[0]
     rest = args[1:]
     ctx = build_ctx(env)
+    ctx["state_fd"] = state_fd
 
     _, pw_err = read_password_file(ctx["password_file"])
     if pw_err:
@@ -1056,9 +1208,10 @@ def dispatch(argv, env):
             raise SystemExit(usage("resume takes no arguments"))
         return do_resume(ctx)
     if command == "allow":
-        if len(rest) != 1:
-            raise SystemExit(usage("allow requires one domain"))
-        domain = normalize_domain(rest[0])
+        # In the environment, not argv, which other local users can read.
+        if rest:
+            raise SystemExit(usage("allow takes its domain from OMAPIHOLE_DOMAIN"))
+        domain = normalize_domain(env.get("OMAPIHOLE_DOMAIN"))
         if not domain:
             raise SystemExit(usage("allow needs a plain domain name"))
         return do_allow(ctx, domain)
@@ -1080,23 +1233,38 @@ def run(argv, env):
     if not origin:
         print_json(envelope("unconfigured", error="empty url"))
         return 0
-    # A path is kept: a reverse proxy may serve the API under a prefix.
-    if not re.match(r"^https?://[^/?#\s]+(/[^?#\s]*)?$", origin, re.IGNORECASE):
-        print_json(envelope("failed", error="URL must start with http:// or https:// and name a host"))
+    # A path is kept: a reverse proxy may serve the API under a prefix. No
+    # user name or password: the URL is on curl's argv.
+    if not valid_origin(origin):
+        print_json(envelope(
+            "failed", error="URL must start with http:// or https://, name a host, and hold no user name or password"))
         return 0
+    global _deadline
+    _deadline = time.monotonic() + (BAR_SECONDS if args == ["status", "--bar"] else RUN_SECONDS)
     try:
-        result = with_lock(env, lambda: dispatch(argv, env))
+        result = with_lock(env, lambda state_fd: dispatch(argv, env, state_fd))
     except AuthError as exc:
         result = envelope("auth", error=str(exc))
     except OfflineError as exc:
         result = envelope("offline", error=str(exc))
     except FailedError as exc:
         result = envelope("failed", error=str(exc), **exc.extra)
+    except Exception:  # noqa: BLE001 - the widget needs an answer either way.
+        traceback.print_exc()
+        result = envelope("failed", error="internal error in the OmaPihole helper")
     print_json(result)
     return 0
 
 
+def _on_term(signum, _frame):
+    # Unwind instead of exiting here: each child is killed and reaped by the
+    # code that started it, which may be inside wait() right now.
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    raise SystemExit(128 + signum)
+
+
 def main():
+    signal.signal(signal.SIGTERM, _on_term)
     return run(sys.argv, os.environ)
 
 
