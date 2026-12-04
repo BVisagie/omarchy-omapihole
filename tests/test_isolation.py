@@ -330,9 +330,7 @@ class StateTests(unittest.TestCase):
 
     @unittest.skipUnless(CURL, "needs curl")
     def test_a_pi_hole_that_never_answers_ends_at_the_deadline(self):
-        self.mod.BAR_SECONDS = 1.5
         self.env["OMAPIHOLE_URL"] = "http://127.0.0.1:%d" % silent_port(self)
-        self.mod = load_helper()
         self.mod.BAR_SECONDS = 1.5
         buf = io.StringIO()
         started = time.monotonic()

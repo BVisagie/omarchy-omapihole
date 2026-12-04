@@ -436,7 +436,8 @@ BarWidget {
             if (root.inFlight === "ping" && root.pinging && !root.lastPing)
                 root.lastPing = { ok: false, error: root.helperTimedOut ? "helper timed out" : "helper exited",
                                   state: "failed", id: root.inFlightPing }
-            root.pinging = false
+            // A refresh finishing ahead of a queued test leaves it testing.
+            if (root.inFlight === "ping") root.pinging = false
             Qt.callLater(root.drainQueue)
         }
     }

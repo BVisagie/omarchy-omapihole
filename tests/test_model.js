@@ -263,7 +263,7 @@ test("a bar poll keeps the open panel's history and recent blocks", () => {
   const first = Model.applySuccessfulSnapshot({ ok: true, state: "enabled", history: null, recent_blocked: [] },
     Model.unconfiguredSnapshot());
   assert.equal(first.history, null);
-  const cleared = Model.withoutExtras(full);
+  const cleared = Model.connectingSnapshot("other");
   assert.equal(cleared.history, null);
   assert.deepEqual(cleared.recent_blocked, []);
   assert.equal(full.history.length, 6);
@@ -353,7 +353,7 @@ test("responses from a previous API origin are discarded", () => {
 
   // PR #7 review sequence: URL changes, the old host's full response lands
   // late, then the new host's bar poll arrives.
-  snap = Model.withoutExtras(snap);
+  snap = Model.connectingSnapshot(newHost);
   const late = { ok: true, state: "enabled", history: historyPoints(6), recent_blocked: ["old.example"], fetched_at: 110 };
   assert.equal(Model.applyHelperResult(snap, late, oldHost, newHost, oldHost), snap);
   snap = Model.applyHelperResult(snap, {
@@ -510,7 +510,6 @@ test("the blocked list says whose blocks it shows, and keeps that across bar pol
     ok: true, state: "enabled", history: null, recent_blocked: [], recent_scope: null, fetched_at: 2
   }, "http://pi.hole", "http://pi.hole", "http://pi.hole");
   assert.equal(bar.recent_scope, "here");
-  assert.equal(Model.withoutExtras(bar).recent_scope, null);
 });
 
 test("update and warning lines appear only when there is something to say", () => {

@@ -534,21 +534,6 @@ function applySuccessfulSnapshot(incoming, previous) {
     return copy
 }
 
-// Same snapshot without the history/recent extras, for when the target
-// Pi-hole changes and the old ones belong to a different host.
-function withoutExtras(snapshot) {
-    if (!snapshot) return unconfiguredSnapshot()
-    var copy = {}
-    var key
-    for (key in snapshot) copy[key] = snapshot[key]
-    copy.history = null
-    copy.recent_blocked = []
-    copy.recent_scope = null
-    copy.updates = null
-    copy.warnings = null
-    return copy
-}
-
 function dataAge(snapshot, nowSec) {
     if (!snapshot) return null
     var at = Number(snapshot.data_at !== undefined ? snapshot.data_at : snapshot.fetched_at)
@@ -694,7 +679,6 @@ if (typeof module !== "undefined") {
         formatAge: formatAge,
         sentence: sentence,
         isAway: isAway,
-        withoutExtras: withoutExtras,
         dataAge: dataAge,
         isWriteAction: isWriteAction,
         queueAction: queueAction,

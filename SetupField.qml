@@ -80,6 +80,7 @@ TextArea {
 
     function boundedPaste() {
         if (readOnly || _pasting) return
+        if (preeditText !== "") Qt.inputMethod.commit()
         _pasting = true
         _pasteAt = { start: selectionStart, end: selectionEnd, text: text }
         pasteProc.running = true
@@ -98,7 +99,8 @@ TextArea {
             pasteFailed(result && typeof result.error === "string" ? result.error : "failed")
             return
         }
-        // Text typed meanwhile moved the target; drop the paste.
+        // Text typed or composed meanwhile moved the target; drop the paste.
+        if (preeditText !== "") Qt.inputMethod.commit()
         var at = _pasteAt
         if (!at || at.text !== text) return
         var next = text.slice(0, at.start) + result.text + text.slice(at.end)
@@ -106,7 +108,6 @@ TextArea {
             pasteFailed("field-full")
             return
         }
-        if (preeditText !== "") Qt.inputMethod.commit()
         // The whole text is set, then the history emptied: a paste is not
         // undone with Ctrl+Z, and keeps no copy of what it replaced.
         var after = text.length - at.end

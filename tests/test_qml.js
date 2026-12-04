@@ -158,4 +158,12 @@ test("setup fields cap their text and empty their undo history", () => {
   assert.match(field, /onActiveFocusChanged:[\s\S]*Qt\.inputMethod\.commit\(\)[\s\S]*resetHistory\(\)/);
   assert.match(field, /if \(preeditText !== ""\) return/);
   assert.match(field, /pasteFailed\("field-full"\)/);
+  // A composition is committed before the paste target is taken.
+  assert.match(field, /function boundedPaste\(\) \{[^}]*\}?[\s\S]*?Qt\.inputMethod\.commit\(\)\s*\n\s*_pasting = true/);
+});
+
+test("only the test's own exit ends Testing…", () => {
+  const widget = source("BarWidget.qml");
+  assert.match(widget, /if \(root\.inFlight === "ping"\) root\.pinging = false/);
+  assert.doesNotMatch(widget, /^\s*root\.pinging = false$/m);
 });
