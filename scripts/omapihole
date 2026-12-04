@@ -920,7 +920,8 @@ def read_clipboard(env):
             if left <= 0 or not sel.select(left):
                 error = "timeout"
                 break
-            chunk = os.read(fd, 65536)
+            # One byte past the limit is enough to know it is too long.
+            chunk = os.read(fd, MAX_PASTE_BYTES + 1 - len(data))
             if not chunk:
                 break
             data += chunk
