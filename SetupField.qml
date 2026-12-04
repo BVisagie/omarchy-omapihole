@@ -116,6 +116,9 @@ TextArea {
 
         onPressed: (mouse) => {
             if (mouse.button !== Qt.LeftButton || root.readOnly) return
+            // As Qt does: a mouse drag selects, so the panel's Flickable may
+            // not take it; a touch drag still scrolls the panel.
+            preventStealing = mouse.source === Qt.MouseEventNotSynthesized
             // A click while composing commits the text first.
             if (root.preeditText !== "") Qt.inputMethod.commit()
             var focused = root.activeFocus

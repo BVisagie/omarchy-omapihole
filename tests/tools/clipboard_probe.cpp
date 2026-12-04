@@ -257,6 +257,29 @@ int main(int argc, char **argv) {
     check("no event reached the editor", setup.events->n == 0);
     f->setProperty("text", QString()); setup.item->forceActiveFocus();
 
+    // In the panel the fields sit in a Flickable, which must not take a
+    // mouse drag that selects.
+    {
+      QQmlComponent fc(&e);
+      fc.setData("import QtQuick\nFlickable {\n width: 300; height: 60; contentWidth: 300; contentHeight: 400\n"
+                 " property alias field: field\n SetupField { id: field; width: 300 }\n}\n",
+                 QUrl::fromLocalFile(QDir::current().filePath("probe_flick.qml")));
+      auto *flick = qobject_cast<QQuickItem *>(fc.create());
+      if (!flick) { fprintf(stderr, "%s\n", qPrintable(fc.errorString())); return 1; }
+      QQuickWindow w; w.resize(320, 80); if (QGuiApplication::platformName() == "offscreen") w.show();
+      flick->setParentItem(w.contentItem());
+      Field ff{qobject_cast<QQuickItem *>(flick->property("field").value<QObject *>()), &w};
+      ff.item->setProperty("readOnly", false);
+      ff.item->setProperty("text", QString("https://pi.hole/").repeated(8));   // wraps to several lines
+      QPointF from = charAt(ff, 90), to = charAt(ff, 4);
+      mouse(ff, P, L, L, from);
+      for (int i = 1; i <= 10; ++i) mouse(ff, M, Qt::NoButton, L, from + (to - from) * i / 10.0);
+      mouse(ff, R, L, none, to);
+      check("drag selects in a Flickable", ff.item->property("selectionStart").toInt() == 4
+            && ff.item->property("selectionEnd").toInt() == 90 && flick->property("contentY").toReal() == 0);
+      delete flick;
+    }
+
     // Tab and Backtab move between fields, as in Panel.qml.
     QQmlComponent pair(&e);
     pair.setData("import QtQuick\nItem {\n property alias a: a; property alias b: b\n"
