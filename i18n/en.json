@@ -22,6 +22,8 @@
   "notice.copied": "Copied %1",
   "notice.expired": "An action waited too long and was dropped.",
   "notice.queueFull": "Too many actions are waiting. Try again in a moment.",
+  "notice.sessionEnded": "Not sent: the Pi-hole session ended while it waited. Try again.",
+  "notice.sessionEndedAfterWrite": "Done, but the Pi-hole session ended before the new status was read.",
   "panel.away": "Your home Pi-hole is unavailable from this network.",
   "panel.awayWithData": "Your home Pi-hole is unavailable from this network. Showing data from %1.",
   "panel.blocked24h": "blocked · last 24h",

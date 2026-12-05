@@ -272,6 +272,7 @@ BarWidget {
                 flash(tr("notice.queueFull", "Too many actions are waiting. Try again in a moment."), false)
                 return
             }
+            if (next.indexOf(action) >= 0) action.queued = true
             pendingActions = next
             return
         }
@@ -292,6 +293,7 @@ BarWidget {
         var bound = action.boundEnv || helperEnv(action)
         var env = {}
         for (var k in bound) env[k] = bound[k]
+        if (Model.reuseSessionOnly(action)) env.OMAPIHOLE_REUSE_ONLY = "1"
         // The domain goes in the environment: argv is readable by every
         // local user.
         if (action.type === "allow") env.OMAPIHOLE_DOMAIN = String(action.domain)
@@ -330,6 +332,12 @@ BarWidget {
             state: "failed",
             error: missing,
             fetched_at: Date.now() / 1000
+        }
+        if (result.refused === "session") {
+            flash(result.sent === true
+                ? tr("notice.sessionEndedAfterWrite", "Done, but the Pi-hole session ended before the new status was read.")
+                : tr("notice.sessionEnded", "Not sent: the Pi-hole session ended while it waited. Try again."), false)
+            return
         }
         if (result.rate_limited === true) {
             backoffSeconds = Model.nextBackoff(backoffSeconds)

@@ -36,6 +36,7 @@ All notable changes to OmaPihole. The format follows [Keep a Changelog](https://
 
 ### Security
 
+- A pause, resume or allow that waited in the queue never reads or sends the password.
 - `curl` is limited to HTTP and HTTPS and to 1 MB per response, and a URL with any other scheme is refused.
 - The helper no longer inherits your settings. `curl` runs from the system folders with `-q` (no `~/.curlrc`), an environment of its own (no proxy, CA bundle or TLS key-log variables), `--max-redirs 0`, `--noproxy '*'`, `--globoff` and `--url`, so nothing you configured for `curl` can follow a redirect with the session ID, weaken certificate checks or multiply requests. A transfer `curl` reports as failed is a failure even if it got a status. The helper runs as `/usr/bin/python3 -I`, and `wl-paste` gets only what reaching the compositor takes.
 - A run has a deadline: 12 seconds for a bar refresh, 20 otherwise, including the wait for the session lock. A transport failure skips the panel extras still to come. The widget stops a helper still running 5 seconds later, and `curl` and `wl-paste` die with it.

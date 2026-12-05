@@ -323,6 +323,170 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(result["state"], "enabled")
         self.assertTrue(result["blocking"])
 
+    def test_waiting_pause_uses_the_saved_session_without_reading_the_password(self):
+        self.env["OMAPIHOLE_REUSE_ONLY"] = "1"
+        self.write_password()
+        self.write_session("http://pi.hole", "live-sid")
+        http = FakeHttp([
+            {"status": 200, "json": fixture("blocking_paused.json"),
+             "expect": {"method": "POST", "path": "/api/dns/blocking"}},
+            {"status": 200, "json": fixture("summary.json"), "expect": {"path": "/api/stats/summary"}},
+            {"status": 200, "json": fixture("blocking_paused.json"), "expect": {"path": "/api/dns/blocking"}},
+        ])
+        with mock.patch.object(self.mod, "read_password_file", side_effect=AssertionError("password read")):
+            result = self.run_cmd("pause", "30", http=http)
+        self.assertEqual(result["state"], "paused")
+        self.assertEqual([call["headers"].get("X-FTL-SID") for call in http.calls], ["live-sid"] * 3)
+
+    def test_waiting_pause_can_use_a_passwordless_pihole_without_a_session_file(self):
+        self.env["OMAPIHOLE_REUSE_ONLY"] = "1"
+        http = FakeHttp([
+            {"status": 200, "json": fixture("auth_valid_passwordless.json"),
+             "expect": {"method": "GET", "path": "/api/auth", "has_sid": False}},
+            {"status": 200, "json": fixture("blocking_paused.json"),
+             "expect": {"method": "POST", "path": "/api/dns/blocking", "has_sid": False}},
+            {"status": 200, "json": fixture("summary.json"), "expect": {"has_sid": False}},
+            {"status": 200, "json": fixture("blocking_paused.json"), "expect": {"has_sid": False}},
+        ])
+        with mock.patch.object(self.mod, "read_password_file", side_effect=AssertionError("password read")):
+            result = self.run_cmd("pause", "30", http=http)
+        self.assertEqual(result["state"], "paused")
+        self.assertIsNone(http.bodies()[0])
+        self.assertFalse(self.session_path.exists())
+
+    def test_waiting_pause_leaves_other_hosts_and_tls_sessions_untouched(self):
+        self.env["OMAPIHOLE_REUSE_ONLY"] = "1"
+        self.env["OMAPIHOLE_URL"] = "https://pi.hole"
+        for origin, insecure in (("https://other.hole", False), ("https://pi.hole", True)):
+            with self.subTest(origin=origin, insecure=insecure):
+                self.write_session(origin, "other-sid", insecure=insecure)
+                before = self.session_path.read_bytes()
+                http = FakeHttp([])
+                result = self.run_cmd("pause", "30", http=http)
+                self.assertEqual(result.get("refused"), "session")
+                self.assertEqual(http.calls, [])
+                self.assertEqual(self.session_path.read_bytes(), before)
+
+    def test_waiting_pause_leaves_an_unusable_session_file_untouched(self):
+        self.env["OMAPIHOLE_REUSE_ONLY"] = "1"
+        self.write_session("http://other.hole", "other-sid")
+        for record, mode in ((self.session_path.read_bytes(), 0o644), (b'{"sid":"old-sid"}', 0o600)):
+            with self.subTest(record=record, mode=mode):
+                self.session_path.write_bytes(record)
+                self.session_path.chmod(mode)
+                http = FakeHttp([])
+                result = self.run_cmd("pause", "30", http=http)
+                self.assertEqual(result.get("refused"), "session")
+                self.assertEqual(http.calls, [])
+                self.assertEqual(self.session_path.read_bytes(), record)
+
+    def test_waiting_pause_refuses_after_a_passwordless_probe_if_a_password_is_needed(self):
+        self.env["OMAPIHOLE_REUSE_ONLY"] = "1"
+        self.write_password()
+        http = FakeHttp([
+            {"status": 401, "json": fixture("auth_required.json"),
+             "expect": {"method": "GET", "path": "/api/auth", "has_sid": False}},
+        ])
+        with mock.patch.object(self.mod, "read_password_file", side_effect=AssertionError("password read")):
+            result = self.run_cmd("pause", "30", http=http)
+        self.assertEqual(result.get("refused"), "session")
+        self.assertEqual(result["error"], "not sent: the Pi-hole session ended while this waited; try again")
+        self.assertEqual(http.bodies(), [None])
+
+    def test_waiting_pause_drops_a_rejected_sid_without_using_the_replaced_password(self):
+        self.env["OMAPIHOLE_REUSE_ONLY"] = "1"
+        self.write_password("password-for-a")
+        self.write_session("http://pi.hole", "stale-sid")
+        self.write_password("password-for-b")
+        http = FakeHttp([
+            {"status": 401, "json": fixture("auth_401_stale_sid.json"),
+             "expect": {"method": "POST", "path": "/api/dns/blocking"}},
+        ])
+        result = self.run_cmd("pause", "30", http=http)
+        self.assertEqual(result.get("refused"), "session")
+        self.assertNotIn("sent", result)
+        self.assertFalse(self.session_path.exists())
+        self.assertEqual(http.calls[0]["headers"].get("X-FTL-SID"), "stale-sid")
+        self.assertNotIn("password-for-b", json.dumps(http.calls))
+
+    def test_waiting_allow_refusal_skips_status_and_returns_no_allow_action(self):
+        self.env["OMAPIHOLE_REUSE_ONLY"] = "1"
+        self.write_session("http://pi.hole", "stale-sid")
+        http = FakeHttp([
+            {"status": 401, "json": fixture("auth_401_stale_sid.json"),
+             "expect": {"method": "POST", "path": "/api/domains/allow/exact"}},
+        ])
+        with mock.patch.object(self.mod, "collect_status", side_effect=AssertionError("status collected")):
+            result = self.run_allow("example.com", http)
+        self.assertEqual(result.get("refused"), "session")
+        self.assertNotIn("action", result)
+
+    def test_waiting_pause_reports_that_it_was_sent_if_status_gets_a_401(self):
+        self.env["OMAPIHOLE_REUSE_ONLY"] = "1"
+        self.write_session("http://pi.hole", "live-sid")
+        http = FakeHttp([
+            {"status": 200, "json": fixture("blocking_paused.json"),
+             "expect": {"method": "POST", "path": "/api/dns/blocking"}},
+            {"status": 401, "json": fixture("auth_401_stale_sid.json"),
+             "expect": {"method": "GET", "path": "/api/stats/summary"}},
+        ])
+        result = self.run_cmd("pause", "30", http=http)
+        self.assertEqual(result.get("refused"), "session")
+        self.assertIs(result.get("sent"), True)
+        self.assertEqual(result["error"], "done, but the Pi-hole session ended before the new status was read")
+        self.assertFalse(self.session_path.exists())
+
+    def test_waiting_allow_marks_only_accepted_writes_sent_when_a_panel_extra_gets_a_401(self):
+        self.env["OMAPIHOLE_REUSE_ONLY"] = "1"
+        for processed, sent in (
+            ({"success": [{"item": "example.com"}]}, True),
+            ({"errors": [{"error": "UNIQUE constraint failed"}]}, True),
+            ({"errors": [{"error": "rejected"}]}, None),
+        ):
+            with self.subTest(processed=processed):
+                self.write_session("http://pi.hole", "live-sid")
+                http = FakeHttp([
+                    {"status": 200, "json": {"processed": processed},
+                     "expect": {"method": "POST", "path": "/api/domains/allow/exact"}},
+                    {"status": 200, "json": fixture("summary.json"), "expect": {"path": "/api/stats/summary"}},
+                    {"status": 200, "json": fixture("blocking_enabled.json"), "expect": {"path": "/api/dns/blocking"}},
+                    {"status": 401, "json": fixture("auth_401_stale_sid.json"), "expect": {"path": "/api/history"}},
+                ])
+                result = self.run_allow("example.com", http)
+                self.assertEqual(result.get("refused"), "session")
+                self.assertIs(result.get("sent"), sent)
+
+    def test_waiting_resume_ignores_a_password_file_with_bad_permissions(self):
+        self.env["OMAPIHOLE_REUSE_ONLY"] = "1"
+        self.write_password(mode=0o644)
+        self.write_session("http://pi.hole", "live-sid")
+        http = FakeHttp([
+            {"status": 200, "json": fixture("blocking_enabled.json"),
+             "expect": {"method": "POST", "path": "/api/dns/blocking"}},
+            {"status": 200, "json": fixture("summary.json")},
+            {"status": 200, "json": fixture("blocking_enabled.json")},
+        ])
+        self.assertEqual(self.run_cmd("resume", http=http)["state"], "enabled")
+        self.session_path.unlink()
+        http = FakeHttp([
+            {"status": 401, "json": fixture("auth_required.json"),
+             "expect": {"method": "GET", "path": "/api/auth", "has_sid": False}},
+        ])
+        result = self.run_cmd("resume", http=http)
+        self.assertEqual(result["state"], "failed")
+        self.assertEqual(result.get("refused"), "session")
+
+    def test_reuse_only_validation_precedes_clipboard_and_url_checks(self):
+        for entry in ("run", "dispatch"):
+            for value, command in (("1", "status"), ("1", "ping"), ("1", "clipboard"), ("0", "pause")):
+                with self.subTest(entry=entry, value=value, command=command):
+                    env = dict(self.env, OMAPIHOLE_REUSE_ONLY=value, OMAPIHOLE_URL="")
+                    stderr = io.StringIO()
+                    with mock.patch("sys.stderr", stderr), self.assertRaises(SystemExit) as raised:
+                        getattr(self.mod, entry)(["omapihole", command], env)
+                    self.assertEqual(raised.exception.code, 2)
+                    self.assertIn("OMAPIHOLE_REUSE_ONLY", stderr.getvalue())
+
     def test_401_reauth_once_then_retry(self):
         self.write_password()
         self.write_session("http://pi.hole", "stale-sid")

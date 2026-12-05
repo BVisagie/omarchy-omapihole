@@ -581,8 +581,12 @@ function boundOrigin(action) {
 var MAX_QUEUED_WRITES = 8
 var WRITE_EXPIRY_MS = 60000
 
-function isExpiring(action) {
+function isPiholeWrite(action) {
     return !!action && (action.type === "pause" || action.type === "resume" || action.type === "allow")
+}
+
+function reuseSessionOnly(action) {
+    return isPiholeWrite(action) && action.queued === true
 }
 
 // The queue without writes asked for more than WRITE_EXPIRY_MS ago.
@@ -591,7 +595,7 @@ function dropExpired(queue, nowMs) {
     var list = Array.isArray(queue) ? queue : []
     for (var i = 0; i < list.length; i++) {
         var a = list[i]
-        if (isExpiring(a) && typeof a.at === "number" && nowMs - a.at > WRITE_EXPIRY_MS) continue
+        if (isPiholeWrite(a) && typeof a.at === "number" && nowMs - a.at > WRITE_EXPIRY_MS) continue
         out.push(a)
     }
     return out
@@ -681,6 +685,7 @@ if (typeof module !== "undefined") {
         isAway: isAway,
         dataAge: dataAge,
         isWriteAction: isWriteAction,
+        reuseSessionOnly: reuseSessionOnly,
         queueAction: queueAction,
         applyHelperResult: applyHelperResult,
         trim: trim,

@@ -97,6 +97,28 @@ test("writes carry the settings in force when they were asked for", () => {
   assert.match(code, /var bound = action\.boundEnv \|\| helperEnv\(action\)/);
 });
 
+test("only writes that had to wait start with reuse-only authentication", () => {
+  const code = source("BarWidget.qml");
+  const enqueue = code.slice(code.indexOf("function enqueue"), code.indexOf("function startAction"));
+  assert.match(enqueue, /if \(next\.indexOf\(action\) >= 0\) action\.queued = true\s+pendingActions = next/);
+  assert.match(code, /if \(Model\.reuseSessionOnly\(action\)\) env\.OMAPIHOLE_REUSE_ONLY = "1"/);
+  assert.equal((code.match(/OMAPIHOLE_REUSE_ONLY/g) || []).length, 1);
+});
+
+test("a session refusal shows a notice for the original settings and leaves the snapshot alone", () => {
+  const code = source("BarWidget.qml");
+  const fn = code.slice(code.indexOf("function applyHelperOutput"), code.indexOf("function drainQueue"));
+  const refusal = /if \(result\.refused === "session"\) \{([^}]+)\}/.exec(fn);
+  assert.ok(refusal, "no session refusal branch");
+  const guard = "if (inFlightKey !== connectionKey) return";
+  assert.ok(fn.indexOf(guard) >= 0 && refusal.index > fn.indexOf(guard));
+  assert.ok(refusal.index < fn.indexOf("Model.nextBackoff"));
+  assert.ok(refusal.index < fn.indexOf("snapshot = next"));
+  assert.match(refusal[1], /result\.sent === true[\s\S]*notice\.sessionEndedAfterWrite[\s\S]*notice\.sessionEnded/);
+  assert.match(refusal[1], /return\s*$/);
+  assert.doesNotMatch(refusal[1], /\b(?:enqueue|queueAction)\b/);
+});
+
 test("a result is dropped before any side effect when the settings changed", () => {
   const code = source("BarWidget.qml");
   const fn = code.slice(code.indexOf("function applyHelperOutput"), code.indexOf("function drainQueue"));

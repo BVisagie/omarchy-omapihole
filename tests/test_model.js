@@ -289,6 +289,18 @@ test("formatAge and sentence", () => {
   assert.equal(Model.sentence(""), "");
 });
 
+test("only queued Pi-hole writes reuse a session without the password", () => {
+  for (const type of ["pause", "resume", "allow"]) {
+    assert.equal(Model.reuseSessionOnly({ type, queued: true }), true);
+    assert.equal(Model.reuseSessionOnly({ type }), false);
+    assert.equal(Model.reuseSessionOnly({ type, queued: false }), false);
+    assert.equal(Model.reuseSessionOnly({ type, queued: "true" }), false);
+  }
+  for (const type of ["ping", "bar", "full"]) {
+    assert.equal(Model.reuseSessionOnly({ type, queued: true }), false);
+  }
+});
+
 test("queueAction never lets a read displace a waiting write", () => {
   const bar = { type: "bar" };
   const full = { type: "full" };

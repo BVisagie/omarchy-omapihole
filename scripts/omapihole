@@ -84,6 +84,17 @@ class FailedError(HelperError):
         super().__init__("failed", error, extra)
 
 
+class SessionNeededError(FailedError):
+    def __init__(self, sent=False):
+        extra = {"refused": "session"}
+        if sent:
+            extra["sent"] = True
+            error = "done, but the Pi-hole session ended before the new status was read"
+        else:
+            error = "not sent: the Pi-hole session ended while this waited; try again"
+        super().__init__(error, extra)
+
+
 def rate_limited(payload):
     # 429 means too many logins or no free API seats. Neither is fixed by
     # editing credentials, so report it as a retryable failure rather than
@@ -360,6 +371,15 @@ def usage(msg=None):
     return 2
 
 
+def reuse_only(env, command):
+    value = env.get("OMAPIHOLE_REUSE_ONLY", "")
+    if value not in ("", "1"):
+        raise SystemExit(usage("OMAPIHOLE_REUSE_ONLY must be empty or 1"))
+    if value == "1" and command not in ("pause", "resume", "allow"):
+        raise SystemExit(usage("OMAPIHOLE_REUSE_ONLY=1 requires pause, resume or allow"))
+    return value == "1"
+
+
 def parse_json_body(text):
     raw = (text or "").strip()
     if not raw:
@@ -480,24 +500,33 @@ def session_trust(ctx):
 
 
 def read_session(ctx):
-    """Return (origin, sid, trust) from the session file, or None.
+    """Return the saved session. A waiting write leaves an unusable file alone."""
+    try:
+        data, st = _read_owned_regular_file(SESSION_NAME, dir_fd=ctx["state_fd"])
+        if st.st_mode & 0o077:
+            raise OSError("session file is not private")
+    except FileNotFoundError:
+        return None
+    except OSError:
+        # Not a private regular file of ours: never used, never sent.
+        if ctx["reuse_only"]:
+            raise SessionNeededError(sent=ctx.get("write_sent", False)) from None
+        remove_session_file(ctx)
+        return None
+    record = parse_session(data)
+    if record is None and ctx["reuse_only"]:
+        raise SessionNeededError(sent=ctx.get("write_sent", False))
+    return record
+
+
+def parse_session(data):
+    """Return (origin, sid, trust) from a saved session, or None.
 
     A file without an origin (written before sessions were keyed to their
     host) returns None: nothing says which Pi-hole it belongs to. trust is
     None when the file does not say which TLS settings the session was made
     with (written before sessions were keyed to them).
     """
-    try:
-        data, st = _read_owned_regular_file(SESSION_NAME, dir_fd=ctx["state_fd"])
-    except FileNotFoundError:
-        return None
-    except OSError:
-        # Not a private regular file of ours: never used, never sent.
-        remove_session_file(ctx)
-        return None
-    if st.st_mode & 0o077:
-        remove_session_file(ctx)
-        return None
     try:
         record = json.loads(data.decode("utf-8", "replace"))
     except (ValueError, RecursionError):
@@ -644,6 +673,8 @@ def authenticate(ctx, held_sid=""):
     if status not in (200, 401):
         raise_http_error(status, payload, "auth check failed")
 
+    if ctx["reuse_only"]:
+        raise SessionNeededError()
     password, pw_err = read_password_file(ctx["password_file"])
     if pw_err:
         raise AuthError(pw_err)
@@ -680,10 +711,18 @@ def authenticate(ctx, held_sid=""):
 def ensure_session(ctx):
     if ctx.get("authed"):
         return
-    if not ctx.get("ephemeral"):
-        retire_foreign_session(ctx)
-    if not load_sid(ctx):
-        authenticate(ctx)
+    if ctx["reuse_only"]:
+        # A waiting write cannot take over another connection's session.
+        record = read_session(ctx)
+        if record and not session_is_ours(ctx, record):
+            raise SessionNeededError()
+        if not record:
+            authenticate(ctx)
+    else:
+        if not ctx.get("ephemeral"):
+            retire_foreign_session(ctx)
+        if not load_sid(ctx):
+            authenticate(ctx)
     ctx["authed"] = True
 
 
@@ -695,8 +734,11 @@ def api(ctx, method, path, body=None, retried=False):
     if status == 429:
         raise rate_limited(payload)
     if status == 401:
-        drop_sid(ctx)
+        if sid or not ctx["reuse_only"]:
+            drop_sid(ctx)
         ctx["authed"] = False
+        if ctx["reuse_only"]:
+            raise SessionNeededError(sent=ctx.get("write_sent", False))
         if retried:
             raise AuthError("unauthorized")
         authenticate(ctx)
@@ -854,13 +896,13 @@ def collect_status(ctx, full):
 
 
 def stop_on(exc, ctx=None):
-    """A panel extra may fail quietly, except for auth or a rate limit.
+    """A panel extra may fail quietly, except for auth, session loss or a rate limit.
 
-    Those end the whole status, so the panel shows setup or the widget
-    backs off instead of making more requests into the limit. A transport
-    failure skips the extras still to come, which would each wait again.
+    Those end the whole status, so the widget can show setup, report the
+    session loss or back off. A transport failure skips the extras still
+    to come, which would each wait again.
     """
-    if isinstance(exc, AuthError) or exc.extra.get("rate_limited"):
+    if isinstance(exc, (AuthError, SessionNeededError)) or exc.extra.get("rate_limited"):
         raise exc
     if ctx is not None and isinstance(exc, OfflineError):
         ctx["extras_off"] = True
@@ -974,11 +1016,13 @@ def collect_ping(ctx):
 
 def do_pause(ctx, seconds):
     api(ctx, "POST", "/api/dns/blocking", body={"blocking": False, "timer": int(seconds)})
+    ctx["write_sent"] = True
     return collect_status(ctx, full=False)
 
 
 def do_resume(ctx):
     api(ctx, "POST", "/api/dns/blocking", body={"blocking": True, "timer": None})
+    ctx["write_sent"] = True
     return collect_status(ctx, full=False)
 
 
@@ -1024,6 +1068,8 @@ def do_allow(ctx, domain):
     except FailedError as exc:
         stop_on(exc)
         action = {"ok": False, "code": "failed", "domain": domain, "message": clean_text(exc.error)}
+    else:
+        ctx["write_sent"] = True
     result = collect_status(ctx, full=True)
     result["action"] = action
     return result
@@ -1171,12 +1217,15 @@ def dispatch(argv, env, state_fd=None):
     args = list(argv[1:])
     command = args[0]
     rest = args[1:]
+    reuse = reuse_only(env, command)
     ctx = build_ctx(env)
     ctx["state_fd"] = state_fd
+    ctx["reuse_only"] = reuse
 
-    _, pw_err = read_password_file(ctx["password_file"])
-    if pw_err:
-        raise AuthError(pw_err)
+    if not reuse:
+        _, pw_err = read_password_file(ctx["password_file"])
+        if pw_err:
+            raise AuthError(pw_err)
     # The CA file only matters for HTTPS with verification on.
     if (ctx["ca_file"] and not ctx["insecure"] and ctx["origin"].lower().startswith("https://")
             and not os.path.isfile(ctx["ca_file"])):
@@ -1220,6 +1269,7 @@ def dispatch(argv, env, state_fd=None):
 
 def run(argv, env):
     args = list(argv[1:])
+    reuse_only(env, args[0] if args else "")
     if not args or args[0] in ("-h", "--help"):
         raise SystemExit(usage())
     # Needs no Pi-hole, so it runs before setup is checked and never waits on
