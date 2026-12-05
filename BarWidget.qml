@@ -298,7 +298,8 @@ BarWidget {
         var bound = action.boundEnv || helperEnv(action)
         var env = {}
         for (var k in bound) env[k] = bound[k]
-        if (Model.reuseSessionOnly(action)) env.OMAPIHOLE_REUSE_ONLY = "1"
+        // Always set, so an inherited value never decides it.
+        env.OMAPIHOLE_REUSE_ONLY = Model.reuseSessionOnly(action) ? "1" : ""
         // The domain goes in the environment: argv is readable by every
         // local user.
         if (action.type === "allow") env.OMAPIHOLE_DOMAIN = String(action.domain)

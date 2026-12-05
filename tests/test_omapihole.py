@@ -402,7 +402,8 @@ class HelperTests(unittest.TestCase):
             {"status": 401, "json": fixture("auth_401_stale_sid.json"),
              "expect": {"method": "POST", "path": "/api/dns/blocking"}},
         ])
-        result = self.run_cmd("pause", "30", http=http)
+        with mock.patch.object(self.mod, "read_password_file", side_effect=AssertionError("password read")):
+            result = self.run_cmd("pause", "30", http=http)
         self.assertEqual(result.get("refused"), "session")
         self.assertNotIn("sent", result)
         self.assertFalse(self.session_path.exists())

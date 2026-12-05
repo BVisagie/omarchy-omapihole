@@ -101,7 +101,7 @@ test("only writes that had to wait start with reuse-only authentication", () => 
   const code = source("BarWidget.qml");
   const enqueue = code.slice(code.indexOf("function enqueue"), code.indexOf("function startAction"));
   assert.match(enqueue, /if \(next\.indexOf\(action\) >= 0\) action\.queued = true\s+pendingActions = next/);
-  assert.match(code, /if \(Model\.reuseSessionOnly\(action\)\) env\.OMAPIHOLE_REUSE_ONLY = "1"/);
+  assert.match(code, /env\.OMAPIHOLE_REUSE_ONLY = Model\.reuseSessionOnly\(action\) \? "1" : ""/);
   assert.equal((code.match(/OMAPIHOLE_REUSE_ONLY/g) || []).length, 1);
 });
 
