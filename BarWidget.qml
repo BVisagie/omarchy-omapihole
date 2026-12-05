@@ -389,6 +389,8 @@ BarWidget {
         runFinished = true
         watchdog.stop()
         killTimer.stop()
+        // Scheduled first, so nothing below can leave the queue waiting.
+        Qt.callLater(root.drainQueue, seq)
         if (failure && !helperAnswered) {
             helperFailure = failure
             applyHelperOutput("")
@@ -398,7 +400,6 @@ BarWidget {
                               state: "failed", id: root.inFlightPing }
         // A refresh finishing ahead of a queued test leaves it testing.
         if (root.inFlight === "ping") root.pinging = false
-        Qt.callLater(root.drainQueue, seq)
     }
 
     onBarChanged: injectPanel()
