@@ -64,6 +64,8 @@ For Pi-hole in Docker, use the host's published port: with a `8080:80` mapping, 
 
 To change settings later, open the panel and click the gear (or press `s`). Passwordless Pi-holes work with an empty or missing password file.
 
+If you use more than one Pi-hole, give each its own password file, and switch **URL** and **Password file** together in setup rather than overwriting one file. A refresh that has to log in mid-switch then never pairs one Pi-hole's URL with another's password.
+
 ## Using it
 
 | | |

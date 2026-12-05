@@ -33,9 +33,11 @@ All notable changes to OmaPihole. The format follows [Keep a Changelog](https://
 - **Test connection** saved the form as it was when the test ended, so a change made during the test (such as turning on **Allow insecure TLS**) was saved untested. It now saves exactly what it tested, or asks you to test again.
 - A response that was not valid UTF-8, deeply nested JSON, or a failed session write made the helper crash, and the widget showed "malformed helper output". These are now ordinary failures with a reason.
 - Waiting pauses, resumes and allows had no limit. At most 8 wait, for at most 60 seconds, and one refused or dropped shows a notice.
+- If the helper failed to start, waiting actions and **Test connection** could get stuck. An action arriving just as a run ended could also start a second run or lose the first run's result. The queue now advances after a failed start and keeps its order between runs.
 
 ### Security
 
+- A pause, resume or allow that waited in the queue never reads or sends the password.
 - `curl` is limited to HTTP and HTTPS and to 1 MB per response, and a URL with any other scheme is refused.
 - The helper no longer inherits your settings. `curl` runs from the system folders with `-q` (no `~/.curlrc`), an environment of its own (no proxy, CA bundle or TLS key-log variables), `--max-redirs 0`, `--noproxy '*'`, `--globoff` and `--url`, so nothing you configured for `curl` can follow a redirect with the session ID, weaken certificate checks or multiply requests. A transfer `curl` reports as failed is a failure even if it got a status. The helper runs as `/usr/bin/python3 -I`, and `wl-paste` gets only what reaching the compositor takes.
 - A run has a deadline: 12 seconds for a bar refresh, 20 otherwise, including the wait for the session lock. A transport failure skips the panel extras still to come. The widget stops a helper still running 5 seconds later, and `curl` and `wl-paste` die with it.

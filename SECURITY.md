@@ -17,6 +17,7 @@ Only the latest release gets fixes. `v0.2.0` stays available for Omarchy 4.0, bu
 In scope:
 
 - How the helper (`scripts/omapihole`) reads the password file, stores the session, and talks to the Pi-hole.
+- A pause, resume or allow that waited in the queue never reads or sends the password.
 - Text from the Pi-hole reaching the panel or the bar.
 - Clipboard text reaching the setup form: the helper's `clipboard` command reads it, bounded by size and time.
 - Anything that sends the password or session ID somewhere other than the configured Pi-hole.

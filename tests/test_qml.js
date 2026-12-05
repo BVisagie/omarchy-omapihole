@@ -97,6 +97,28 @@ test("writes carry the settings in force when they were asked for", () => {
   assert.match(code, /var bound = action\.boundEnv \|\| helperEnv\(action\)/);
 });
 
+test("only writes that had to wait start with reuse-only authentication", () => {
+  const code = source("BarWidget.qml");
+  const enqueue = code.slice(code.indexOf("function enqueue"), code.indexOf("function startAction"));
+  assert.match(enqueue, /if \(next\.indexOf\(action\) >= 0\) action\.queued = true\s+pendingActions = next/);
+  assert.match(code, /env\.OMAPIHOLE_REUSE_ONLY = Model\.reuseSessionOnly\(action\) \? "1" : ""/);
+  assert.equal((code.match(/OMAPIHOLE_REUSE_ONLY/g) || []).length, 1);
+});
+
+test("a session refusal shows a notice for the original settings and leaves the snapshot alone", () => {
+  const code = source("BarWidget.qml");
+  const fn = code.slice(code.indexOf("function applyHelperOutput"), code.indexOf("function drainQueue"));
+  const refusal = /if \(result\.refused === "session"\) \{([^}]+)\}/.exec(fn);
+  assert.ok(refusal, "no session refusal branch");
+  const guard = "if (inFlightKey !== connectionKey) return";
+  assert.ok(fn.indexOf(guard) >= 0 && refusal.index > fn.indexOf(guard));
+  assert.ok(refusal.index < fn.indexOf("Model.nextBackoff"));
+  assert.ok(refusal.index < fn.indexOf("snapshot = next"));
+  assert.match(refusal[1], /result\.sent === true[\s\S]*notice\.sessionEndedAfterWrite[\s\S]*notice\.sessionEnded/);
+  assert.match(refusal[1], /return\s*$/);
+  assert.doesNotMatch(refusal[1], /\b(?:enqueue|queueAction)\b/);
+});
+
 test("a result is dropped before any side effect when the settings changed", () => {
   const code = source("BarWidget.qml");
   const fn = code.slice(code.indexOf("function applyHelperOutput"), code.indexOf("function drainQueue"));
@@ -139,14 +161,43 @@ test("no private text goes on a process's argv", () => {
   assert.match(widget, /env\.OMAPIHOLE_DOMAIN = /);
 });
 
-test("a stuck helper is stopped, and the queue moves only once it has exited", () => {
+test("the watchdog stops a stuck helper and finishes one that already stopped", () => {
   const widget = source("BarWidget.qml");
   assert.match(widget, /helperProc\.signal\(15\)/);
   assert.match(widget, /helperProc\.signal\(9\)/);
-  const calls = widget.match(/drainQueue\)/g) || [];
-  assert.equal(calls.length, 1, "drainQueue is started from one place");
-  const onExited = widget.slice(widget.indexOf("onExited: function"));
-  assert.match(onExited.slice(0, 600), /Qt\.callLater\(root\.drainQueue\)/);
+  const watchdog = widget.slice(widget.indexOf("id: watchdog"), widget.indexOf("id: killTimer"));
+  assert.match(watchdog, /if \(!helperProc\.running\) \{\s*root\.finishRun\(root\.runSeq,.*"helper stopped"\)\)\s*return/);
+  const start = widget.slice(widget.indexOf("function startAction"), widget.indexOf("function applyHelperOutput"));
+  assert.match(start, /watchdog\.restart\(\)\s+helperProc\.running = true/);
+});
+
+test("the helper finishes a run after either exit or failed start", () => {
+  const widget = source("BarWidget.qml");
+  assert.match(widget, /onStarted: root\.helperStarted = true/);
+  assert.match(widget, /onExited: root\.finishRun\(root\.runSeq, ""\)/);
+  assert.match(widget, /onRunningChanged: if \(!running && !root\.helperStarted\)\s+root\.finishRun\(root\.runSeq,.*"helper failed to start"\)\)/);
+});
+
+test("finishRun schedules one drain and preserves any answer from the helper", () => {
+  const widget = source("BarWidget.qml");
+  const finish = widget.slice(widget.indexOf("function finishRun"), widget.indexOf("onBarChanged:"));
+  assert.match(widget, /property bool runFinished: true/);
+  assert.match(finish, /if \(runSeq === 0 \|\| seq !== runSeq \|\| runFinished\) return\s+runFinished = true/);
+  assert.match(finish, /if \(failure && !helperAnswered\) \{\s*helperFailure = failure\s*applyHelperOutput\(""\)/);
+  assert.match(widget, /function applyHelperOutput\(raw\) \{\s*helperAnswered = true\s/);
+  assert.match(finish, /Qt\.callLater\(root\.drainQueue, seq\)/);
+  assert.equal((widget.match(/\bdrainQueue\b/g) || []).length, 2, "one declaration and one deferred call");
+});
+
+test("actions queue until the finished run's own drain clears its state", () => {
+  const widget = source("BarWidget.qml");
+  const enqueue = widget.slice(widget.indexOf("function enqueue"), widget.indexOf("function startAction"));
+  const drain = widget.slice(widget.indexOf("function drainQueue"), widget.indexOf("function finishRun"));
+  assert.match(enqueue, /if \(helperProc\.running \|\| inFlight !== ""\) \{/);
+  assert.match(drain, /function drainQueue\(seq\) \{\s*if \(seq !== runSeq \|\| !runFinished\) return/);
+  assert.doesNotMatch(drain, /helperProc\.running/);
+  assert.match(drain, /inFlight = ""/);
+  assert.equal((widget.match(/\binFlight = ""/g) || []).length, 1);
 });
 
 test("setup fields cap their text and empty their undo history", () => {
