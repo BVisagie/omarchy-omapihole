@@ -161,14 +161,43 @@ test("no private text goes on a process's argv", () => {
   assert.match(widget, /env\.OMAPIHOLE_DOMAIN = /);
 });
 
-test("a stuck helper is stopped, and the queue moves only once it has exited", () => {
+test("the watchdog stops a stuck helper and finishes one that already stopped", () => {
   const widget = source("BarWidget.qml");
   assert.match(widget, /helperProc\.signal\(15\)/);
   assert.match(widget, /helperProc\.signal\(9\)/);
-  const calls = widget.match(/drainQueue\)/g) || [];
-  assert.equal(calls.length, 1, "drainQueue is started from one place");
-  const onExited = widget.slice(widget.indexOf("onExited: function"));
-  assert.match(onExited.slice(0, 600), /Qt\.callLater\(root\.drainQueue\)/);
+  const watchdog = widget.slice(widget.indexOf("id: watchdog"), widget.indexOf("id: killTimer"));
+  assert.match(watchdog, /if \(!helperProc\.running\) \{\s*root\.finishRun\(root\.runSeq,.*"helper stopped"\)\)\s*return/);
+  const start = widget.slice(widget.indexOf("function startAction"), widget.indexOf("function applyHelperOutput"));
+  assert.match(start, /watchdog\.restart\(\)\s+helperProc\.running = true/);
+});
+
+test("the helper finishes a run after either exit or failed start", () => {
+  const widget = source("BarWidget.qml");
+  assert.match(widget, /onStarted: root\.helperStarted = true/);
+  assert.match(widget, /onExited: root\.finishRun\(root\.runSeq, ""\)/);
+  assert.match(widget, /onRunningChanged: if \(!running && !root\.helperStarted\)\s+root\.finishRun\(root\.runSeq,.*"helper failed to start"\)\)/);
+});
+
+test("finishRun schedules one drain and preserves any answer from the helper", () => {
+  const widget = source("BarWidget.qml");
+  const finish = widget.slice(widget.indexOf("function finishRun"), widget.indexOf("onBarChanged:"));
+  assert.match(widget, /property bool runFinished: true/);
+  assert.match(finish, /if \(runSeq === 0 \|\| seq !== runSeq \|\| runFinished\) return\s+runFinished = true/);
+  assert.match(finish, /if \(failure && !helperAnswered\) \{\s*helperFailure = failure\s*applyHelperOutput\(""\)/);
+  assert.match(widget, /function applyHelperOutput\(raw\) \{\s*helperAnswered = true\s/);
+  assert.match(finish, /Qt\.callLater\(root\.drainQueue, seq\)/);
+  assert.equal((widget.match(/\bdrainQueue\b/g) || []).length, 2, "one declaration and one deferred call");
+});
+
+test("actions queue until the finished run's own drain clears its state", () => {
+  const widget = source("BarWidget.qml");
+  const enqueue = widget.slice(widget.indexOf("function enqueue"), widget.indexOf("function startAction"));
+  const drain = widget.slice(widget.indexOf("function drainQueue"), widget.indexOf("function finishRun"));
+  assert.match(enqueue, /if \(helperProc\.running \|\| inFlight !== ""\) \{/);
+  assert.match(drain, /function drainQueue\(seq\) \{\s*if \(seq !== runSeq \|\| !runFinished\) return/);
+  assert.doesNotMatch(drain, /helperProc\.running/);
+  assert.match(drain, /inFlight = ""/);
+  assert.equal((widget.match(/\binFlight = ""/g) || []).length, 1);
 });
 
 test("setup fields cap their text and empty their undo history", () => {

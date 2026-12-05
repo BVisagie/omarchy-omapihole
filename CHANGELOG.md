@@ -33,6 +33,7 @@ All notable changes to OmaPihole. The format follows [Keep a Changelog](https://
 - **Test connection** saved the form as it was when the test ended, so a change made during the test (such as turning on **Allow insecure TLS**) was saved untested. It now saves exactly what it tested, or asks you to test again.
 - A response that was not valid UTF-8, deeply nested JSON, or a failed session write made the helper crash, and the widget showed "malformed helper output". These are now ordinary failures with a reason.
 - Waiting pauses, resumes and allows had no limit. At most 8 wait, for at most 60 seconds, and one refused or dropped shows a notice.
+- If the helper failed to start, waiting actions and **Test connection** could get stuck. An action arriving just as a run ended could also start a second run or lose the first run's result. The queue now advances after a failed start and keeps its order between runs.
 
 ### Security
 

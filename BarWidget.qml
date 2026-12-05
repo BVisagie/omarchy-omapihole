@@ -46,6 +46,11 @@ BarWidget {
     // The settings the running request was started under; see applyHelperResult.
     property string inFlightOrigin: ""
     property string inFlightKey: ""
+    property int runSeq: 0
+    property bool runFinished: true
+    property bool helperStarted: false
+    property bool helperAnswered: false
+    property string helperFailure: ""
     // The watchdog stopped the running helper.
     property bool helperTimedOut: false
     property int pingSeq: 0
@@ -264,7 +269,7 @@ BarWidget {
             snapshot = Model.unconfiguredSnapshot()
             return
         }
-        if (helperProc.running) {
+        if (helperProc.running || inFlight !== "") {
             if (Model.isWriteAction(action) && action.at === undefined) action.at = Date.now()
             var next = Model.queueAction(pendingActions, action)
             if (Model.isWriteAction(action) && next.indexOf(action) < 0) {
@@ -302,19 +307,25 @@ BarWidget {
         inFlightKey = Model.connectionKey(env)
         inFlightPing = action.type === "ping" ? action.id : 0
         helperTimedOut = false
+        runSeq += 1
+        runFinished = false
+        helperStarted = false
+        helperAnswered = false
+        helperFailure = ""
         helperProc.command = argv
         helperProc.environment = env
-        helperProc.running = true
         // The helper's own deadline, plus 5 s.
         watchdog.interval = (action.type === "bar" ? 12000 : 20000) + 5000
         watchdog.restart()
+        helperProc.running = true
     }
 
     property int inFlightPing: 0
 
     function applyHelperOutput(raw) {
+        helperAnswered = true
         var incoming = Model.parseHelperJson(raw)
-        var missing = helperTimedOut ? "helper timed out" : "malformed helper output"
+        var missing = helperFailure || (helperTimedOut ? "helper timed out" : "malformed helper output")
         // A ping tests draft settings, possibly for another host. It reports
         // to the setup form only and must not repaint the live widget.
         if (inFlight === "ping") {
@@ -359,7 +370,8 @@ BarWidget {
             pendingActions = Model.queueAction(pendingActions, { type: "full" })
     }
 
-    function drainQueue() {
+    function drainQueue(seq) {
+        if (seq !== runSeq || !runFinished) return
         var queue = Model.dropExpired(pendingActions, Date.now())
         if (queue.length < pendingActions.length)
             flash(tr("notice.expired", "An action waited too long and was dropped."), false)
@@ -370,6 +382,23 @@ BarWidget {
         inFlightOrigin = ""
         inFlightKey = ""
         if (queue.length > 0) startAction(queue[0])
+    }
+
+    function finishRun(seq, failure) {
+        if (runSeq === 0 || seq !== runSeq || runFinished) return
+        runFinished = true
+        watchdog.stop()
+        killTimer.stop()
+        if (failure && !helperAnswered) {
+            helperFailure = failure
+            applyHelperOutput("")
+        }
+        if (root.inFlight === "ping" && root.pinging && !root.lastPing)
+            root.lastPing = { ok: false, error: root.helperTimedOut ? "helper timed out" : "helper exited",
+                              state: "failed", id: root.inFlightPing }
+        // A refresh finishing ahead of a queued test leaves it testing.
+        if (root.inFlight === "ping") root.pinging = false
+        Qt.callLater(root.drainQueue, seq)
     }
 
     onBarChanged: injectPanel()
@@ -437,17 +466,11 @@ BarWidget {
             waitForEnd: true
             onStreamFinished: root.applyHelperOutput(text)
         }
-        // The queue moves on only from here, once the helper has exited.
-        onExited: function () {
-            watchdog.stop()
-            killTimer.stop()
-            if (root.inFlight === "ping" && root.pinging && !root.lastPing)
-                root.lastPing = { ok: false, error: root.helperTimedOut ? "helper timed out" : "helper exited",
-                                  state: "failed", id: root.inFlightPing }
-            // A refresh finishing ahead of a queued test leaves it testing.
-            if (root.inFlight === "ping") root.pinging = false
-            Qt.callLater(root.drainQueue)
-        }
+        onStarted: root.helperStarted = true
+        onExited: root.finishRun(root.runSeq, "")
+        // A helper that did not start has no exited signal.
+        onRunningChanged: if (!running && !root.helperStarted)
+            root.finishRun(root.runSeq, root.tr("helper.failedToStart", "helper failed to start"))
     }
 
     // A helper still running 5 s past its own deadline is stopped: SIGTERM,
@@ -455,7 +478,10 @@ BarWidget {
     Timer {
         id: watchdog
         onTriggered: {
-            if (!helperProc.running) return
+            if (!helperProc.running) {
+                root.finishRun(root.runSeq, root.tr("helper.stopped", "helper stopped"))
+                return
+            }
             root.helperTimedOut = true
             helperProc.signal(15)
             killTimer.restart()

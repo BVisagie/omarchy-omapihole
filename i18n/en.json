@@ -16,6 +16,8 @@
   "age.seconds": "%1s ago",
   "bar.auth": "auth",
   "bar.off": "off",
+  "helper.failedToStart": "helper failed to start",
+  "helper.stopped": "helper stopped",
   "notice.allowFailed": "Could not allow %1: %2",
   "notice.allowed": "Allowed %1",
   "notice.alreadyAllowed": "%1 is already allowed",
