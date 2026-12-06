@@ -6,10 +6,11 @@ import qs.Commons as Commons
 import qs.Ui
 
 // A one-line setup field styled like the shell's TextField, but built on
-// TextArea (TextEdit). Before Qt 6.12.1, a writable TextInput (which
+// TextArea (TextEdit). In Qt before 6.12.1, a writable TextInput (which
 // TextField is) fetches the whole clipboard text on every clipboard change
-// to decide whether paste is possible. TextEdit only checks the offered
-// formats, so the clipboard is read only on an explicit paste.
+// to decide whether paste is possible. Omarchy 4.5 can run such a Qt, so this
+// stays. TextEdit only checks the offered formats, so the clipboard is read
+// only on an explicit paste.
 //
 // An explicit paste would still read the whole transfer inside the shell, and
 // the clipboard owner can send without end or stall. So no paste is native:

@@ -52,8 +52,9 @@ test("vector shapes render with CurveRenderer, not a multisampled layer", () => 
 });
 
 test("text entry never uses TextInput, which reads the clipboard on every change", () => {
-  // Before Qt 6.12.1 a writable TextInput (and TextField, built on it) fetches
-  // the clipboard text on each clipboard change; TextEdit checks formats only.
+  // In Qt before 6.12.1, which Omarchy 4.5 can run, a writable TextInput (and
+  // TextField, built on it) fetches the clipboard text on each clipboard
+  // change; TextEdit checks formats only.
   for (const name of files) {
     assert.doesNotMatch(source(name), /\b(TextField|TextInput)\s*\{/, `${name} uses a TextInput-based field`);
   }
@@ -229,17 +230,41 @@ const BAR_API = new Set([
   "switchPanelFrom", "targetBelongsToWindow", "moduleWidgets", "run",
 ]);
 
-test("a bar function outside Omarchy 4.6's API is called only where it exists", () => {
+// The functions PluginShellApi provides (services/PluginShellApi.qml), the
+// same in Omarchy 4.5 and 4.6.
+const SHELL_API = new Set([
+  "serviceFor", "firstPartyServiceFor", "pluginShellForBarEntry", "summon", "hide",
+  "toggle", "isPluginOpen", "updateEntryInline", "mutateShellConfig",
+]);
+
+function checkCalls(pattern, api, guardFor, what) {
   for (const name of files) {
     const lines = source(name).split("\n");
     lines.forEach((line, i) => {
-      for (const m of line.matchAll(/\bbar\.([A-Za-z_$][\w$]*)\s*\(/g)) {
-        if (BAR_API.has(m[1])) continue;
-        const guard = new RegExp(`typeof root\\.bar\\.${m[1]} === "function"`);
+      for (const m of line.matchAll(pattern)) {
+        if (api.has(m[1])) continue;
         const context = (lines[i - 1] || "") + "\n" + line;
-        assert.match(context, guard, `${name}:${i + 1} calls bar.${m[1]} unguarded`);
+        assert.match(context, guardFor(m[1]), `${name}:${i + 1} calls ${what}.${m[1]} unguarded`);
       }
     });
+  }
+}
+
+test("a bar function outside Omarchy 4.6's API is called only where it exists", () => {
+  checkCalls(/\bbar\.([A-Za-z_$][\w$]*)\s*\(/g, BAR_API,
+    (fn) => new RegExp(`typeof root\\.bar\\.${fn} === "function"`), "bar");
+});
+
+test("a shell function outside the shell API is called only where it exists", () => {
+  checkCalls(/\bshell\.([A-Za-z_$][\w$]*)\s*\(/g, SHELL_API,
+    (fn) => new RegExp(`typeof root\\.bar\\.shell\\.${fn} === "function"`), "shell");
+  // The calls this plugin makes are in it, and still checked: the bar may
+  // have no shell.
+  const widget = source("BarWidget.qml");
+  for (const m of widget.matchAll(/root\.bar\.shell\.(\w+)\(/g)) {
+    assert.ok(SHELL_API.has(m[1]), `shell.${m[1]} is not in the shell API`);
+    // Either "=== function" before the call, or "!== function" and return.
+    assert.match(widget, new RegExp(`typeof root\\.bar\\.shell\\.${m[1]} [=!]== "function"`));
   }
 });
 
