@@ -258,13 +258,18 @@ test("a bar function outside Omarchy 4.6's API is called only where it exists", 
 test("a shell function outside the shell API is called only where it exists", () => {
   checkCalls(/\bshell\.([A-Za-z_$][\w$]*)\s*\(/g, SHELL_API,
     (fn) => new RegExp(`typeof root\\.bar\\.shell\\.${fn} === "function"`), "shell");
-  // The calls this plugin makes are in it, and still checked: the bar may
-  // have no shell.
-  const widget = source("BarWidget.qml");
-  for (const m of widget.matchAll(/root\.bar\.shell\.(\w+)\(/g)) {
-    assert.ok(SHELL_API.has(m[1]), `shell.${m[1]} is not in the shell API`);
-    // Either "=== function" before the call, or "!== function" and return.
-    assert.match(widget, new RegExp(`typeof root\\.bar\\.shell\\.${m[1]} [=!]== "function"`));
+  // The calls this plugin makes are in it, and each is still checked, since
+  // the bar may have no shell: "=== function" just before the call, or
+  // "!== function" and return at the top of the same function.
+  for (const name of files) {
+    const code = source(name);
+    for (const m of code.matchAll(/root\.bar\.shell\.(\w+)\(/g)) {
+      assert.ok(SHELL_API.has(m[1]), `${name}: shell.${m[1]} is not in the shell API`);
+      const fnStart = code.lastIndexOf("function ", m.index);
+      const before = code.slice(fnStart, m.index);
+      assert.match(before, new RegExp(`typeof root\\.bar\\.shell\\.${m[1]} [=!]== "function"`),
+        `${name}: a call to shell.${m[1]} is not checked in its own function`);
+    }
   }
 });
 
@@ -334,8 +339,10 @@ test("the panel body is built lazily, and holds the key catcher and every field"
 });
 
 test("root code reaches the body's items only through root.body, and checks it first", () => {
-  const { rootCode } = panelParts();
-  const ids = /\b(keyCatcher|bodyColumn|scroll|urlField|passwordField|dashboardField|caField)\b/g;
+  const { rootCode, content } = panelParts();
+  const bodyIds = [...content.matchAll(/\bid:\s*(\w+)/g)].map((m) => m[1]);
+  assert.ok(bodyIds.includes("urlField") && bodyIds.includes("sparkline"));
+  const ids = new RegExp(`\\b(${bodyIds.join("|")})\\b`, "g");
   for (const m of rootCode.matchAll(ids)) {
     const before = rootCode.slice(Math.max(0, m.index - 10), m.index);
     assert.match(before, /root\.body\.$/, `root code reaches ${m[1]} directly`);

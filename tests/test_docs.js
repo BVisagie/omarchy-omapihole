@@ -13,7 +13,7 @@ const DOCS = ["README.md", "SECURITY.md", "CHANGELOG.md"].concat(
 
 // Fenced code is not Markdown: a link-like string there is not a link.
 function prose(text) {
-  return text.replace(/^(```|~~~)[^\n]*\n[\s\S]*?^\1[^\n]*$/gm, "");
+  return text.replace(/^([ \t]*)(```|~~~)[^\n]*\n[\s\S]*?^\1\2[^\n]*$/gm, "");
 }
 
 // GitHub's heading ids: lower case, punctuation other than - and _ dropped,

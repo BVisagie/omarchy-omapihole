@@ -145,7 +145,8 @@ def handler_for(demo: Demo):
 
         def route(self, method: str):
             path = urlsplit(self.path).path
-            demo.requests.append((method, path))
+            with demo.lock:
+                demo.requests.append((method, path))
             body = self.body() if method in ("POST", "DELETE") else {}
             if path == "/api/auth":
                 return self.send(204) if method == "DELETE" else self.send(200, PASSWORDLESS)
@@ -220,11 +221,14 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
 
     demo = Demo(update_available=args.update_available, warnings=args.warnings)
+    servers = []
     try:
-        servers = [serve(demo, "127.0.0.1" if args.localhost else args.host, args.port)]
+        servers.append(serve(demo, "127.0.0.1" if args.localhost else args.host, args.port))
         if args.localhost:
             servers.append(serve(demo, "::1", servers[0].server_address[1]))
     except (OSError, ValueError) as exc:
+        for server in servers:
+            server.server_close()
         print("demo_pihole: %s" % exc, file=sys.stderr)
         return 1
     port = servers[0].server_address[1]
