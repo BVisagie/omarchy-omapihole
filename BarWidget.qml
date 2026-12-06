@@ -211,10 +211,6 @@ BarWidget {
         return pingSeq
     }
 
-    function ping() {
-        pingWith(null)
-    }
-
     function rightClicked() {
         var action = Model.rightClickAction(root.snapshot, root.settings, Date.now() / 1000)
         if (action.type === "pause") root.pause(action.seconds)

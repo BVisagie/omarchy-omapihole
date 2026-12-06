@@ -220,12 +220,12 @@ test("tooltip prefers the error string on failure", () => {
   assert.match(text, /last tracker\.example\.com/);
 });
 
-test("pauseSecondsForKey maps 1/2/3/4", () => {
-  assert.equal(Model.pauseSecondsForKey("1"), 30);
-  assert.equal(Model.pauseSecondsForKey("2"), 300);
-  assert.equal(Model.pauseSecondsForKey("3"), 900);
-  assert.equal(Model.pauseSecondsForKey("4"), 3600);
+test("pauseSecondsForKey maps 1/2/3/4 onto PAUSE_SECONDS", () => {
+  assert.deepEqual(Model.PAUSE_SECONDS, [30, 300, 900, 3600]);
+  ["1", "2", "3", "4"].forEach((key, i) => assert.equal(Model.pauseSecondsForKey(key), Model.PAUSE_SECONDS[i]));
   assert.equal(Model.pauseSecondsForKey("5"), 0);
+  assert.equal(Model.pauseSecondsForKey("0"), 0);
+  assert.equal(Model.pauseSecondsForKey(""), 0);
 });
 
 test("a bar poll keeps the open panel's history and recent blocks", () => {

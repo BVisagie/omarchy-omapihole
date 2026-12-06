@@ -246,6 +246,18 @@ test("a bar function outside Omarchy 4.6's API is called only where it exists", 
 test("the panel shows or hides before anything else that could throw", () => {
   const panel = source("Panel.qml");
   assert.match(panel, /function close\(\) \{\s*root\.controller\.hide\(\)/);
-  assert.match(panel, /function open\(\) \{\s*openedFromHotkey = false\s*root\.controller\.show\(\)/);
-  assert.match(panel, /function openFromHotkey\(\) \{\s*openedFromHotkey = true\s*root\.controller\.show\(\)/);
+  assert.match(panel, /function open\(\) \{\s*root\.controller\.show\(\)/);
+  assert.match(panel, /function openFromHotkey\(\) \{\s*root\.controller\.show\(\)/);
+});
+
+test("the pause buttons come from Model.PAUSE_SECONDS, one label each", () => {
+  const Model = require("../Model.js");
+  const panel = source("Panel.qml");
+  const labels = /readonly property var pauseLabels: \[([\s\S]*?)\n\s*\]/.exec(panel);
+  assert.ok(labels, "no pauseLabels list");
+  assert.equal((labels[1].match(/tr\("pause\./g) || []).length, Model.PAUSE_SECONDS.length);
+  assert.match(panel, /Model\.PAUSE_SECONDS\.map\(/);
+  const run = panel.slice(panel.indexOf("function runChip"), panel.indexOf("function activateFocusedChip"));
+  assert.match(run, /Model\.PAUSE_SECONDS\.indexOf\(secs\) >= 0\) hostWidget\.pause\(secs\)/);
+  assert.doesNotMatch(run, /"(30|300|900|3600)"/, "runChip hard-codes a duration");
 });

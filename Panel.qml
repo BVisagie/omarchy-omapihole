@@ -13,7 +13,6 @@ Panel {
 
     property var anchorItem: null
     property var hostWidget: null
-    property bool openedFromHotkey: false
     readonly property var barIdentity: hostWidget || root
 
     readonly property var snapshot: hostWidget && hostWidget.snapshot
@@ -91,16 +90,21 @@ Panel {
         allowDisarm.stop()
     }
 
+    // One label per Model.PAUSE_SECONDS entry, in the same order.
+    readonly property var pauseLabels: [
+        tr("pause.30s", "30s"),
+        tr("pause.5m", "5m"),
+        tr("pause.15m", "15m"),
+        tr("pause.1h", "1h")
+    ]
+
     readonly property var chips: {
         if (shownState === "paused") return [{ id: "resume", label: tr("action.resume", "Resume") }]
         if (shownState === "disabled") return [{ id: "enable", label: tr("action.enable", "Enable") }]
         if (shownState === "enabled")
-            return [
-                { id: "30", label: tr("pause.30s", "30s") },
-                { id: "300", label: tr("pause.5m", "5m") },
-                { id: "900", label: tr("pause.15m", "15m") },
-                { id: "3600", label: tr("pause.1h", "1h") }
-            ]
+            return Model.PAUSE_SECONDS.map(function (secs, i) {
+                return { id: String(secs), label: pauseLabels[i] }
+            })
         return []
     }
 
@@ -111,13 +115,11 @@ Panel {
     // Showing and hiding come first: nothing after them may keep the panel,
     // which holds the keyboard while open, from closing.
     function open() {
-        openedFromHotkey = false
         root.controller.show()
         setCenterHoverRevealSuppressed(false)
     }
 
     function openFromHotkey() {
-        openedFromHotkey = true
         root.controller.show()
         Qt.callLater(function () {
             if (root.opened) setCenterHoverRevealSuppressed(true)
@@ -258,11 +260,12 @@ Panel {
 
     function runChip(id) {
         if (!hostWidget) return
-        if (id === "resume" || id === "enable") hostWidget.resume()
-        else if (id === "30") hostWidget.pause(30)
-        else if (id === "300") hostWidget.pause(300)
-        else if (id === "900") hostWidget.pause(900)
-        else if (id === "3600") hostWidget.pause(3600)
+        if (id === "resume" || id === "enable") {
+            hostWidget.resume()
+            return
+        }
+        var secs = Number(id)
+        if (Model.PAUSE_SECONDS.indexOf(secs) >= 0) hostWidget.pause(secs)
     }
 
     function activateFocusedChip() {
