@@ -108,10 +108,12 @@ Panel {
 
     // BarWidget.onOpenedChanged starts the full refresh and this panel's
     // onOpenedChanged loads the drafts, so open paths only show the panel.
+    // Showing and hiding come first: nothing after them may keep the panel,
+    // which holds the keyboard while open, from closing.
     function open() {
         openedFromHotkey = false
-        setCenterHoverRevealSuppressed(false)
         root.controller.show()
+        setCenterHoverRevealSuppressed(false)
     }
 
     function openFromHotkey() {
@@ -123,8 +125,8 @@ Panel {
     }
 
     function close() {
-        setCenterHoverRevealSuppressed(false)
         root.controller.hide()
+        setCenterHoverRevealSuppressed(false)
     }
 
     function toggle() {
@@ -133,14 +135,16 @@ Panel {
     }
 
     function switchPanel(direction) {
-        return root.bar ? root.bar.switchPanelFrom(root.barIdentity, direction) : false
+        if (root.bar && typeof root.bar.switchPanelFrom === "function")
+            return root.bar.switchPanelFrom(root.barIdentity, direction)
+        return false
     }
 
-    // The plugin bar facade exposes the flag read-only beside this setter.
-    // Writing the property would throw inside open()/close() and leave the
-    // panel stuck open, so always go through the setter.
+    // Omarchy 4.5's bar has this setter (its flag is read-only); 4.6 dropped
+    // it. Calling a missing one throws, so it is used only where it exists.
     function setCenterHoverRevealSuppressed(value) {
-        if (root.bar) root.bar.setCenterHoverRevealSuppressed(value)
+        if (root.bar && typeof root.bar.setCenterHoverRevealSuppressed === "function")
+            root.bar.setCenterHoverRevealSuppressed(value)
     }
 
     function loadDrafts() {

@@ -218,3 +218,34 @@ test("only the test's own exit ends Testing…", () => {
   assert.match(widget, /if \(root\.inFlight === "ping"\) root\.pinging = false/);
   assert.doesNotMatch(widget, /^\s*root\.pinging = false$/m);
 });
+
+// The functions Omarchy 4.6's PluginBarApi provides (Ui/PluginBarApi.qml).
+// Anything else, such as 4.5's setCenterHoverRevealSuppressed, may be gone:
+// calling a missing one throws, and inside close() that left the panel open
+// with the keyboard held.
+const BAR_API = new Set([
+  "showTooltip", "hideTooltip", "registerClickTarget", "unregisterClickTarget",
+  "requestPopout", "releasePopout", "notePopoutCard", "popoutCardFor",
+  "switchPanelFrom", "targetBelongsToWindow", "moduleWidgets", "run",
+]);
+
+test("a bar function outside Omarchy 4.6's API is called only where it exists", () => {
+  for (const name of files) {
+    const lines = source(name).split("\n");
+    lines.forEach((line, i) => {
+      for (const m of line.matchAll(/\bbar\.([A-Za-z_$][\w$]*)\s*\(/g)) {
+        if (BAR_API.has(m[1])) continue;
+        const guard = new RegExp(`typeof root\\.bar\\.${m[1]} === "function"`);
+        const context = (lines[i - 1] || "") + "\n" + line;
+        assert.match(context, guard, `${name}:${i + 1} calls bar.${m[1]} unguarded`);
+      }
+    });
+  }
+});
+
+test("the panel shows or hides before anything else that could throw", () => {
+  const panel = source("Panel.qml");
+  assert.match(panel, /function close\(\) \{\s*root\.controller\.hide\(\)/);
+  assert.match(panel, /function open\(\) \{\s*openedFromHotkey = false\s*root\.controller\.show\(\)/);
+  assert.match(panel, /function openFromHotkey\(\) \{\s*openedFromHotkey = true\s*root\.controller\.show\(\)/);
+});
