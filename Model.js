@@ -655,6 +655,18 @@ function shouldPollZero(snapshot, nowSec, alreadyPolled) {
     return rem !== null && rem <= 0
 }
 
+// The panel's footer: the keys that work in this state, main action first.
+// Whole lines, so a translation can order them as its language needs.
+function keysLine(shownState, loc) {
+    if (shownState === "enabled")
+        return say(loc, "keys.enabled", "1–4 pause · r refresh · o dashboard · s settings")
+    if (shownState === "paused")
+        return say(loc, "keys.paused", "e resume · r refresh · o dashboard · s settings")
+    if (shownState === "disabled")
+        return say(loc, "keys.disabled", "e enable · r refresh · o dashboard · s settings")
+    return say(loc, "keys.other", "r refresh · o dashboard · s settings")
+}
+
 // Keys 1–4 pick PAUSE_SECONDS in order.
 function pauseSecondsForKey(text) {
     var i = ["1", "2", "3", "4"].indexOf(text)
@@ -721,6 +733,7 @@ if (typeof module !== "undefined") {
         isStale: isStale,
         shouldPollZero: shouldPollZero,
         nextBackoff: nextBackoff,
-        pauseSecondsForKey: pauseSecondsForKey
+        pauseSecondsForKey: pauseSecondsForKey,
+        keysLine: keysLine
     }
 }

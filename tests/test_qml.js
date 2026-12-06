@@ -355,3 +355,14 @@ test("the chart's key hides by opacity, so its width stays measurable", () => {
   assert.doesNotMatch(legend, /visible:[^\n]*fits/);
   assert.match(legend, /fits: Math\.max\(sparkStart\.implicitWidth, sparkEnd\.implicitWidth\) \* 2\s*\+ implicitWidth \+ Style\.space\(16\) <= parent\.width/);
 });
+
+test("the panel handles every key its footer names, in the same states", () => {
+  const panel = source("Panel.qml");
+  const keys = panel.slice(panel.indexOf("function handleTextKey"), panel.indexOf("onOpenedChanged"));
+  assert.match(keys, /t === "r" \|\| t === "R"/);
+  assert.match(keys, /Model\.pauseSecondsForKey\(t\)\s*if \(pause && canControl && !showSetup\)/);
+  assert.match(keys, /\(t === "e" \|\| t === "E"\) && holeOpen && !showSetup/);
+  assert.match(keys, /t === "o" \|\| t === "O"/);
+  assert.match(keys, /t === "s" \|\| t === "S"/);
+  assert.match(panel, /text: Model\.keysLine\(root\.shownState, root\.loc\)/);
+});

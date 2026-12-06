@@ -1059,13 +1059,30 @@ Panel {
                         font.pixelSize: Style.font.bodySmall
                     }
 
-                    PlainText {
-                        visible: !root.showSetup && root.freshness !== ""
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        text: root.freshness
-                        color: root.mutedFg
-                        font.family: root.fontFamily
-                        font.pixelSize: Style.font.caption
+                    // ---- Footer
+                    Column {
+                        visible: !root.showSetup
+                        width: parent.width
+                        spacing: Style.space(4)
+
+                        PlainText {
+                            visible: root.freshness !== ""
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            text: root.freshness
+                            color: root.mutedFg
+                            font.family: root.fontFamily
+                            font.pixelSize: Style.font.caption
+                        }
+
+                        PlainText {
+                            width: parent.width
+                            horizontalAlignment: Text.AlignHCenter
+                            wrapMode: Text.WordWrap
+                            text: Model.keysLine(root.shownState, root.loc)
+                            color: root.mutedFg
+                            font.family: root.fontFamily
+                            font.pixelSize: Style.font.caption
+                        }
                     }
                 }
             }
