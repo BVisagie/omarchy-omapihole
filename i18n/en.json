@@ -34,6 +34,8 @@
   "panel.closeSettings": "Close settings",
   "panel.dayAgo": "24h ago",
   "panel.lastData": "Last data %1",
+  "panel.legendBlocked": "blocked",
+  "panel.legendQueries": "queries",
   "panel.now": "now",
   "panel.openDashboard": "Open dashboard (o)",
   "panel.pauseHeading": "pause blocking",

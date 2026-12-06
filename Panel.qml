@@ -785,6 +785,7 @@ Panel {
                             spacing: Style.space(2)
 
                             Sparkline {
+                                id: sparkline
                                 width: parent.width
                                 height: Style.space(36)
                                 bars: root.sparkBars
@@ -794,18 +795,73 @@ Panel {
 
                             Item {
                                 width: parent.width
-                                height: sparkStart.implicitHeight
+                                height: Math.max(sparkStart.implicitHeight, sparkLegend.implicitHeight)
 
                                 PlainText {
                                     id: sparkStart
                                     anchors.left: parent.left
+                                    anchors.verticalCenter: parent.verticalCenter
                                     text: root.tr("panel.dayAgo", "24h ago")
                                     color: root.mutedFg
                                     font.family: root.fontFamily
                                     font.pixelSize: Style.font.caption
                                 }
+
+                                // The chart's key, centred between the axis labels while
+                                // it fits. Hidden by opacity, not visible: a hidden Row
+                                // measures no width, so it would always seem to fit.
+                                Row {
+                                    id: sparkLegend
+                                    readonly property bool fits: Math.max(sparkStart.implicitWidth, sparkEnd.implicitWidth) * 2
+                                        + implicitWidth + Style.space(16) <= parent.width
+                                    anchors.centerIn: parent
+                                    spacing: Style.space(10)
+                                    opacity: fits ? 1 : 0
+
+                                    Row {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        spacing: Style.space(4)
+
+                                        Rectangle {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            width: Style.space(6)
+                                            height: Style.space(6)
+                                            color: sparkline.mutedColor
+                                            opacity: sparkline.mutedAlpha
+                                        }
+                                        PlainText {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: root.tr("panel.legendQueries", "queries")
+                                            color: root.mutedFg
+                                            font.family: root.fontFamily
+                                            font.pixelSize: Style.font.caption
+                                        }
+                                    }
+
+                                    Row {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        spacing: Style.space(4)
+
+                                        Rectangle {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            width: Style.space(6)
+                                            height: Style.space(6)
+                                            color: sparkline.accentColor
+                                        }
+                                        PlainText {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: root.tr("panel.legendBlocked", "blocked")
+                                            color: root.mutedFg
+                                            font.family: root.fontFamily
+                                            font.pixelSize: Style.font.caption
+                                        }
+                                    }
+                                }
+
                                 PlainText {
+                                    id: sparkEnd
                                     anchors.right: parent.right
+                                    anchors.verticalCenter: parent.verticalCenter
                                     text: root.tr("panel.now", "now")
                                     color: root.mutedFg
                                     font.family: root.fontFamily

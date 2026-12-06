@@ -334,3 +334,24 @@ test("the pause buttons sit under a heading and share the row equally", () => {
   assert.match(section, /id: pauseRow\s*width: parent\.width/);
   assert.match(section, /width: root\.chips\.length > 1\s*\? Math\.max\(0, \(pauseRow\.width - pauseRow\.spacing \* \(root\.chips\.length - 1\)\) \/ root\.chips\.length\)\s*: implicitWidth/);
 });
+
+test("the chart's key draws its swatches from the chart itself", () => {
+  const panel = source("Panel.qml");
+  const spark = source("Sparkline.qml");
+  assert.match(spark, /readonly property real mutedAlpha: 0\.45/);
+  assert.match(spark, /ctx\.globalAlpha = root\.mutedAlpha/);
+  assert.doesNotMatch(spark, /globalAlpha = 0\.\d/);
+  const legend = panel.slice(panel.indexOf("id: sparkLegend"), panel.indexOf("id: sparkEnd"));
+  assert.match(legend, /color: sparkline\.mutedColor\s*opacity: sparkline\.mutedAlpha/);
+  assert.match(legend, /color: sparkline\.accentColor/);
+  assert.match(legend, /panel\.legendQueries/);
+  assert.match(legend, /panel\.legendBlocked/);
+});
+
+test("the chart's key hides by opacity, so its width stays measurable", () => {
+  const panel = source("Panel.qml");
+  const legend = panel.slice(panel.indexOf("id: sparkLegend"), panel.indexOf("id: sparkEnd"));
+  assert.match(legend, /opacity: fits \? 1 : 0/);
+  assert.doesNotMatch(legend, /visible:[^\n]*fits/);
+  assert.match(legend, /fits: Math\.max\(sparkStart\.implicitWidth, sparkEnd\.implicitWidth\) \* 2\s*\+ implicitWidth \+ Style\.space\(16\) <= parent\.width/);
+});
