@@ -233,7 +233,7 @@ test("a bar function outside Omarchy 4.6's API is called only where it exists", 
   for (const name of files) {
     const lines = source(name).split("\n");
     lines.forEach((line, i) => {
-      for (const m of line.matchAll(/\bbar\.([A-Za-z_]+)\(/g)) {
+      for (const m of line.matchAll(/\bbar\.([A-Za-z_$][\w$]*)\s*\(/g)) {
         if (BAR_API.has(m[1])) continue;
         const guard = new RegExp(`typeof root\\.bar\\.${m[1]} === "function"`);
         const context = (lines[i - 1] || "") + "\n" + line;
