@@ -14,6 +14,9 @@ Panel {
     property var anchorItem: null
     property var hostWidget: null
     readonly property var barIdentity: hostWidget || root
+    // The panel's body is built the first time it opens (KeyboardPanel's
+    // lazy content) and kept after that; null until then.
+    readonly property Item body: panel.loadedContent
 
     readonly property var snapshot: hostWidget && hostWidget.snapshot
         ? hostWidget.snapshot
@@ -158,10 +161,16 @@ Panel {
         testMessage = ""
         testOk = false
         awaitingTest = false
-        if (urlField) urlField.text = draftUrl
-        if (passwordField) passwordField.text = draftPasswordFile
-        if (dashboardField) dashboardField.text = draftDashboardUrl
-        if (caField) caField.text = draftCaFile
+        syncFields()
+    }
+
+    // The fields live in the body; onBodyChanged fills them once it exists.
+    function syncFields() {
+        if (!root.body) return
+        root.body.urlField.text = draftUrl
+        root.body.passwordField.text = draftPasswordFile
+        root.body.dashboardField.text = draftDashboardUrl
+        root.body.caField.text = draftCaFile
     }
 
     function saveDrafts() {
@@ -206,13 +215,15 @@ Panel {
     function openSettings() {
         loadDrafts()
         settingsOpen = true
-        Qt.callLater(function () { if (urlField) urlField.forceActiveFocus() })
+        Qt.callLater(function () {
+            if (root.opened && root.showSetup && root.body && root.body.urlField) root.body.urlField.forceActiveFocus()
+        })
     }
 
     function closeSettings() {
         settingsOpen = false
         testMessage = ""
-        if (keyCatcher) keyCatcher.forceActiveFocus()
+        if (root.body) root.body.forceActiveFocus()
     }
 
     function pasteFailed(reason) {
@@ -230,7 +241,7 @@ Panel {
     }
 
     function leaveField() {
-        if (keyCatcher) keyCatcher.forceActiveFocus()
+        if (root.body) root.body.forceActiveFocus()
     }
 
     onPingResultChanged: {
@@ -330,8 +341,9 @@ Panel {
             return
         }
         if (t === "s" || t === "S") {
-            if (showSetup) urlField.forceActiveFocus()
-            else openSettings()
+            if (showSetup) {
+                if (root.body && root.body.urlField) root.body.urlField.forceActiveFocus()
+            } else openSettings()
         }
     }
 
@@ -340,7 +352,13 @@ Panel {
         chipIndex = -1
         allowArmed = null
         loadDrafts()
-        Qt.callLater(function () { if (keyCatcher) keyCatcher.forceActiveFocus() })
+        Qt.callLater(function () { if (root.opened && root.body) root.body.forceActiveFocus() })
+    }
+
+    // The body may be built before or after onOpenedChanged runs.
+    onBodyChanged: if (body) {
+        syncFields()
+        if (root.opened) Qt.callLater(function () { if (root.opened && root.body) root.body.forceActiveFocus() })
     }
 
     Timer {
@@ -355,12 +373,18 @@ Panel {
         owner: root.barIdentity
         bar: root.bar
         open: root.opened
-        focusTarget: keyCatcher
+        focusTarget: panel.loadedContent
         contentWidth: panel.fittedContentWidth(Style.space(400))
-        contentHeight: panel.fittedContentHeight(bodyColumn.implicitHeight)
+        contentHeight: panel.fittedContentHeight(panel.loadedContentHeight)
 
-        PanelKeyCatcher {
+        // Built the first time the panel opens; root code reaches it as body.
+        content: PanelKeyCatcher {
             id: keyCatcher
+            property alias urlField: urlField
+            property alias passwordField: passwordField
+            property alias dashboardField: dashboardField
+            property alias caField: caField
+            implicitHeight: bodyColumn.implicitHeight
             anchors.fill: parent
             blocked: urlField.activeFocus || passwordField.activeFocus || dashboardField.activeFocus
                 || caField.activeFocus

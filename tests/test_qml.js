@@ -285,3 +285,43 @@ test("IPC open, close and toggle go through the shell, with a local fallback", (
   assert.match(ipc, /function hide\(\): void \{ root\.ipcClose\(\) \}/);
   assert.match(ipc, /function toggle\(\): void \{ root\.ipcToggle\(\) \}/);
 });
+
+// The panel's body is KeyboardPanel's lazy content: built on first open, not
+// on every monitor at shell start. Root code reaches into it only as body.
+function panelParts() {
+  const panel = source("Panel.qml");
+  const start = panel.indexOf("content: PanelKeyCatcher {");
+  assert.ok(start > 0, "the body is not lazy content");
+  return { panel, rootCode: panel.slice(0, start), content: panel.slice(start) };
+}
+
+test("the panel body is built lazily, and holds the key catcher and every field", () => {
+  const { panel, rootCode, content } = panelParts();
+  assert.match(panel, /focusTarget: panel\.loadedContent/);
+  assert.match(panel, /contentHeight: panel\.fittedContentHeight\(panel\.loadedContentHeight\)/);
+  assert.match(panel, /readonly property Item body: panel\.loadedContent/);
+  assert.match(content, /implicitHeight: bodyColumn\.implicitHeight/);
+  assert.equal((panel.match(/\bPanelKeyCatcher\s*\{/g) || []).length, 1);
+  assert.doesNotMatch(rootCode, /\bSetupField\s*\{/);
+  for (const id of ["urlField", "passwordField", "dashboardField", "caField"]) {
+    assert.match(content, new RegExp(`property alias ${id}: ${id}\\b`), `no alias for ${id}`);
+  }
+});
+
+test("root code reaches the body's items only through root.body, and checks it first", () => {
+  const { rootCode } = panelParts();
+  const ids = /\b(keyCatcher|bodyColumn|scroll|urlField|passwordField|dashboardField|caField)\b/g;
+  for (const m of rootCode.matchAll(ids)) {
+    const before = rootCode.slice(Math.max(0, m.index - 10), m.index);
+    assert.match(before, /root\.body\.$/, `root code reaches ${m[1]} directly`);
+  }
+  const focus = rootCode.split("\n").filter((l) => /forceActiveFocus\(/.test(l));
+  assert.equal(focus.length, 6);
+  for (const line of focus) {
+    assert.match(line, /if \([^)]*root\.body\b[^)]*\) root\.body(\.\w+)?\.forceActiveFocus\(\)/, `unguarded: ${line.trim()}`);
+  }
+  const sync = /function syncFields\(\) \{\s*if \(!root\.body\) return/;
+  assert.match(rootCode, sync);
+  assert.match(rootCode, /function loadDrafts\(\) \{[\s\S]*?syncFields\(\)\s*\}/);
+  assert.match(rootCode, /onBodyChanged: if \(body\) \{\s*syncFields\(\)/);
+});
