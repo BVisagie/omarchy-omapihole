@@ -325,3 +325,12 @@ test("root code reaches the body's items only through root.body, and checks it f
   assert.match(rootCode, /function loadDrafts\(\) \{[\s\S]*?syncFields\(\)\s*\}/);
   assert.match(rootCode, /onBodyChanged: if \(body\) \{\s*syncFields\(\)/);
 });
+
+test("the pause buttons sit under a heading and share the row equally", () => {
+  const panel = source("Panel.qml");
+  const section = panel.slice(panel.indexOf('"panel.pauseHeading"') - 400, panel.indexOf("model: root.blockedList"));
+  assert.match(section, /Column \{\s*visible: root\.shownState === "enabled" \|\| root\.shownState === "disabled"/);
+  assert.match(section, /PanelSectionHeader \{\s*visible: root\.shownState === "enabled"\s*text: root\.tr\("panel\.pauseHeading", "pause blocking"\)/);
+  assert.match(section, /id: pauseRow\s*width: parent\.width/);
+  assert.match(section, /width: root\.chips\.length > 1\s*\? Math\.max\(0, \(pauseRow\.width - pauseRow\.spacing \* \(root\.chips\.length - 1\)\) \/ root\.chips\.length\)\s*: implicitWidth/);
+});

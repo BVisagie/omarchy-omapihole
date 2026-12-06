@@ -36,6 +36,7 @@
   "panel.lastData": "Last data %1",
   "panel.now": "now",
   "panel.openDashboard": "Open dashboard (o)",
+  "panel.pauseHeading": "pause blocking",
   "panel.refreshing": "Refreshing…",
   "panel.resumesIn": "resumes in %1",
   "panel.settings": "Settings (s)",

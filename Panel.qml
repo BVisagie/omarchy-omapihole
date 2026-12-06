@@ -883,26 +883,45 @@ Panel {
                             }
                         }
 
-                        Row {
+                        Column {
                             visible: root.shownState === "enabled" || root.shownState === "disabled"
-                            spacing: Style.space(8)
+                            width: parent.width
+                            spacing: Style.space(4)
 
-                            Repeater {
-                                model: root.chips
+                            PanelSectionHeader {
+                                visible: root.shownState === "enabled"
+                                text: root.tr("panel.pauseHeading", "pause blocking")
+                                foreground: root.popupFg
+                                fontFamily: root.fontFamily
+                            }
 
-                                Button {
-                                    required property var modelData
-                                    required property int index
-                                    text: modelData.label
-                                    bordered: true
-                                    hasCursor: root.chipIndex === index
-                                    foreground: root.popupFg
-                                    fontFamily: root.fontFamily
-                                    tooltipText: modelData.id === "enable"
-                                        ? root.tr("action.enableTip", "Enable blocking (e)")
-                                        : Model.fill(root.tr("action.pauseTip", "Pause blocking for %1 (%2)"), modelData.label, index + 1)
-                                    onClicked: root.runChip(modelData.id)
-                                    onHovered: function (hot) { root.chipIndex = hot ? index : (root.chipIndex === index ? -1 : root.chipIndex) }
+                            Row {
+                                id: pauseRow
+                                width: parent.width
+                                spacing: Style.space(8)
+
+                                Repeater {
+                                    model: root.chips
+
+                                    Button {
+                                        required property var modelData
+                                        required property int index
+                                        // The pause lengths share the row; a single
+                                        // Enable keeps its natural width.
+                                        width: root.chips.length > 1
+                                            ? Math.max(0, (pauseRow.width - pauseRow.spacing * (root.chips.length - 1)) / root.chips.length)
+                                            : implicitWidth
+                                        text: modelData.label
+                                        bordered: true
+                                        hasCursor: root.chipIndex === index
+                                        foreground: root.popupFg
+                                        fontFamily: root.fontFamily
+                                        tooltipText: modelData.id === "enable"
+                                            ? root.tr("action.enableTip", "Enable blocking (e)")
+                                            : Model.fill(root.tr("action.pauseTip", "Pause blocking for %1 (%2)"), modelData.label, index + 1)
+                                        onClicked: root.runChip(modelData.id)
+                                        onHovered: function (hot) { root.chipIndex = hot ? index : (root.chipIndex === index ? -1 : root.chipIndex) }
+                                    }
                                 }
                             }
                         }
