@@ -34,7 +34,7 @@ import time
 import traceback
 import urllib.parse
 
-USER_AGENT = "omapihole/0.3"
+USER_AGENT = "omapihole/0.4"
 CONNECT_TIMEOUT = 3.0
 MAX_TIME = 8.0
 # Whole-run limits. The widget stops a helper still running 5 s after these.
