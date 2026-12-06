@@ -23,6 +23,7 @@ All notable changes to OmaPihole. The format follows [Keep a Changelog](https://
 
 ### Fixed
 
+- On Omarchy 4.6 the panel could not be closed: Esc, a click outside and the hotkey did nothing, and the open panel kept the keyboard, so only the compositor's own shortcuts still worked. It called a bar function 4.6 removed before hiding itself. It now hides first, and calls that function only where it exists.
 - The bar mark looked blurry and blocky on fractional display scales; it is now drawn with Qt's curve renderer and stays crisp.
 - After a URL change, or when **Test connection** checked a draft URL, the saved session ID was sent to the other host. Sessions are now tied to their host, and **Test connection** uses a throwaway session.
 - After a URL change, the old Pi-hole's session was logged out with the new Pi-hole's TLS settings, so turning on **Allow insecure TLS** for the new one sent the old session ID without a certificate check. Sessions now record the TLS settings they were made with, are logged out with those, and are not reused after the TLS settings change. A session saved before this change is dropped without a request, and OmaPihole logs in once more.
