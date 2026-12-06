@@ -261,3 +261,27 @@ test("the pause buttons come from Model.PAUSE_SECONDS, one label each", () => {
   assert.match(run, /Model\.PAUSE_SECONDS\.indexOf\(secs\) >= 0\) hostWidget\.pause\(secs\)/);
   assert.doesNotMatch(run, /"(30|300|900|3600)"/, "runChip hard-codes a duration");
 });
+
+test("IPC open, close and toggle go through the shell, with a local fallback", () => {
+  const widget = source("BarWidget.qml");
+  const cases = [
+    ["ipcOpen", "summon", 'root.moduleName, ""', "root.open()"],
+    ["ipcClose", "hide", "root.moduleName", "root.close()"],
+    ["ipcToggle", "toggle", 'root.moduleName, ""', "root.togglePanel()"],
+  ];
+  for (const [fn, call, args, fallback] of cases) {
+    const body = new RegExp(`function ${fn}\\(\\) \\{([\\s\\S]*?)\\n    \\}`).exec(widget);
+    assert.ok(body, `no ${fn}`);
+    const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    // The fallback runs when the call is missing or returns false.
+    assert.match(body[1], new RegExp(
+      `if \\(!\\(root\\.bar && root\\.bar\\.shell && typeof root\\.bar\\.shell\\.${call} === "function"` +
+      `\\s*&& root\\.bar\\.shell\\.${call}\\(${esc(args)}\\)\\)\\)\\s*${esc(fallback)}`), `${fn} is not routed`);
+  }
+  const ipc = widget.slice(widget.indexOf("IpcHandler {"), widget.indexOf("id: helperProc"));
+  assert.match(ipc, /function open\(\): void \{ root\.ipcOpen\(\) \}/);
+  assert.match(ipc, /function close\(\): void \{ root\.ipcClose\(\) \}/);
+  assert.match(ipc, /function show\(\): void \{ root\.ipcOpen\(\) \}/);
+  assert.match(ipc, /function hide\(\): void \{ root\.ipcClose\(\) \}/);
+  assert.match(ipc, /function toggle\(\): void \{ root\.ipcToggle\(\) \}/);
+});

@@ -88,14 +88,15 @@ When the Pi-hole is behind its latest release, a line names what to update; clic
 
 ### Keybindings
 
-The widget answers IPC, so a key can pause without opening the panel. For example, in `~/.config/hypr/bindings.lua`:
+The widget answers IPC, so a key can open the panel, or pause without opening it. For example, in `~/.config/hypr/bindings.lua`:
 
 ```lua
+o.bind("SUPER + ALT + H", "Pi-hole panel", "omarchy-shell shell toggle bvisagie.omapihole")
 o.bind("SUPER + ALT + P", "Pause Pi-hole for 5 minutes", "omarchy-shell bvisagie.omapihole pause 300")
 o.bind("SUPER + ALT + SHIFT + P", "Resume Pi-hole blocking", "omarchy-shell bvisagie.omapihole resume")
 ```
 
-Other methods: `toggle`, `open`, `close`, `refresh`. `pause` takes 1–86400 seconds.
+The panel opens on the focused monitor. `omarchy-shell bvisagie.omapihole open|close|toggle` do the same. `refresh` polls now, and `pause` takes 1–86400 seconds.
 
 ## Settings
 
