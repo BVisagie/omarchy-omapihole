@@ -6,16 +6,21 @@ All notable changes to OmaPihole. The format follows [Keep a Changelog](https://
 
 ### Changed
 
-- **Requires Omarchy 4.5 or newer.** On Omarchy 4.0, stay on `v0.2.0` (see the README).
+- **Requires Omarchy 4.5 or newer.** On Omarchy 4.0, stay on `v0.2.0` (see [Updating](docs/updating.md#omarchy-40)).
 - The blocked list shows what the Pi-hole blocked for this computer, and falls back to the whole network, saying so, when the Pi-hole sees this computer through a proxy or NAT.
 - The palette is read as `Commons.Color`, every string is drawn as plain text, and animations follow `omarchy toggle animations`, as Omarchy's plugin guide asks.
 - Settings are saved in one write that keeps the fields the setup form does not edit.
 - The plugin's strings are in `i18n/en.json` and follow Setup > Language; numbers use the language's separator and digits. English only so far.
-- The README explains that the API URL needs the port, what Dashboard URL and Allow insecure TLS do and don't do, and how to read Away from home, Offline, Failed and auth. Its screenshots are now real, taken against a demo Pi-hole.
+- The docs explain that the API URL needs the port, what Dashboard URL and Allow insecure TLS do and don't do, and how to read Away from home, Offline, Failed and auth.
+- The README is a short front page; the details are in `docs/` (configuration, usage, privacy, troubleshooting, updating and development).
+- The screenshots are taken against a stand-in Pi-hole committed as `tests/tools/demo_pihole.py`, which serves made-up data.
+- `omarchy-shell bvisagie.omapihole open`, `close` and `toggle` open the panel on the focused monitor, through the shell, as `omarchy-shell shell toggle bvisagie.omapihole` does.
+- The panel's body is built the first time it opens, not on every monitor when the shell starts.
 
 ### Added
 
 - A line in the panel when the Pi-hole has an update waiting, and a count of its warnings.
+- A heading over the pause buttons, which now share the row's width, a key for the 24-hour chart, and a line listing the keys that work right now.
 - `caFile`: trust the certificate authority that signed the Pi-hole's HTTPS certificate, instead of skipping verification with `allowInsecure`.
 - `rightClick`: `pause` makes a right click pause for five minutes, or resume.
 - `refreshSeconds: 0` turns timed polling off.

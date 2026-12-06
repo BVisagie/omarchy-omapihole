@@ -11,6 +11,8 @@ Canvas {
     property var bars: []
     property color mutedColor: Commons.Color.muted
     property color accentColor: Commons.Color.accent
+    // The totals' opacity, which the panel's key reads to match them.
+    readonly property real mutedAlpha: 0.45
 
     implicitWidth: 200
     implicitHeight: Style.space(36)
@@ -52,7 +54,7 @@ Canvas {
             var hBlocked = Math.round((blocked / max) * h)
             if (hTotal > 0) {
                 ctx.fillStyle = root.mutedColor
-                ctx.globalAlpha = 0.45
+                ctx.globalAlpha = root.mutedAlpha
                 ctx.fillRect(x, h - hTotal, barW, hTotal)
             }
             if (hBlocked > 0) {

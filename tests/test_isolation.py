@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import fcntl
 import http.server
+import importlib.util
 import io
 import json
 import os
@@ -398,6 +399,105 @@ class ChildCleanupTests(unittest.TestCase):
         helper.kill()
         helper.wait(timeout=3)
         self.assert_gone(curl)
+
+
+def load_demo():
+    spec = importlib.util.spec_from_file_location("demo_pihole", ROOT / "tests" / "tools" / "demo_pihole.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class DemoPiholeStateTests(unittest.TestCase):
+    """The screenshot Pi-hole's own rules, without a network."""
+
+    def test_it_answers_only_on_this_computer(self):
+        demo = load_demo()
+        for host in ("0.0.0.0", "::", "192.168.1.2", "example.com"):
+            with self.assertRaises(ValueError):
+                demo.serve(demo.Demo(), host)
+
+    def test_a_pause_that_runs_out_ends_enabled(self):
+        demo = load_demo()
+        now = [1000.0]
+        state = demo.Demo(clock=lambda: now[0])
+        self.assertEqual(state.set_blocking({"blocking": False, "timer": 30})["timer"], 30)
+        now[0] += 31
+        self.assertEqual(state.blocking_status(), {"blocking": "enabled", "timer": None, "took": 0.0001})
+        state.set_blocking({"blocking": False, "timer": None})
+        now[0] += 3600
+        self.assertEqual(state.blocking_status()["blocking"], "disabled")
+
+    def test_its_data_is_generic_and_fills_the_chart(self):
+        demo = load_demo()
+        state = demo.Demo()
+        rows = demo.history(state.clock())
+        self.assertEqual(len(rows), 144)
+        queries = state.summary()["queries"]
+        self.assertEqual(queries["total"], sum(r["total"] for r in rows))
+        self.assertTrue(30 <= queries["percent_blocked"] <= 38, queries)
+        self.assertTrue(all(d.endswith((".example.com", ".example.net", ".example.org"))
+                            for d in demo.BLOCKED_DOMAINS))
+
+
+@unittest.skipUnless(CURL and Path("/usr/bin/python3").exists(), "needs curl and /usr/bin/python3")
+class DemoPiholeEndToEndTests(unittest.TestCase):
+    """The helper, as the widget runs it, against the screenshot Pi-hole."""
+
+    def setUp(self):
+        demo = load_demo()
+        self.demo = demo.Demo()
+        self.server = demo.serve(self.demo, "127.0.0.1", 0)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        (tmp / "state").mkdir(mode=0o700)
+        # Nothing of the developer's: no real password file or session.
+        self.env = {
+            "HOME": str(tmp),
+            "XDG_STATE_HOME": str(tmp / "state"),
+            "OMAPIHOLE_URL": "http://127.0.0.1:%d" % self.server.server_address[1],
+            "OMAPIHOLE_PASSWORD_FILE": str(tmp / "password"),
+        }
+
+    def helper(self, *args, **env):
+        done = subprocess.run([str(HELPER), *args], env=dict(self.env, **env),
+                              capture_output=True, text=True, timeout=30, check=True)
+        return json.loads(done.stdout)
+
+    def test_every_command_the_widget_runs(self):
+        bar = self.helper("status", "--bar")
+        self.assertEqual(bar["state"], "enabled", bar)
+        self.assertTrue(30 <= bar["queries"]["percent_blocked"] <= 38)
+        self.assertIsNone(bar["history"])
+
+        full = self.helper("status")
+        self.assertEqual(full["state"], "enabled", full)
+        self.assertEqual(len(full["history"]), 144)
+        self.assertEqual(full["queries"]["total"], sum(r["total"] for r in full["history"]))
+        self.assertEqual(full["recent_blocked"], ["telemetry.example.com", "ads.example.net", "metrics.example.org"])
+        self.assertEqual(full["recent_scope"], "here")
+        self.assertEqual(full["updates"], [])
+        self.assertEqual(full["warnings"], 0)
+
+        paused = self.helper("pause", "300")
+        self.assertEqual(paused["state"], "paused", paused)
+        self.assertTrue(290 <= paused["timer"] <= 300, paused["timer"])
+
+        self.assertEqual(self.helper("resume")["state"], "enabled")
+
+        allowed = self.helper("allow", OMAPIHOLE_DOMAIN="ads.example.net")
+        self.assertEqual(allowed["action"], {"ok": True, "code": "allowed", "domain": "ads.example.net", "message": None})
+
+        ping = self.helper("ping")
+        self.assertTrue(ping["ok"], ping)
+        self.assertEqual(ping["state"], "enabled")
+
+        # A passwordless Pi-hole gives no session, so nothing logs out.
+        self.assertNotIn(("DELETE", "/api/auth"), self.demo.requests)
+        self.assertIn(("POST", "/api/domains/allow/exact"), self.demo.requests)
 
 
 class WlPasteEnvTests(unittest.TestCase):

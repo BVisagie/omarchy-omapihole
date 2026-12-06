@@ -211,10 +211,6 @@ BarWidget {
         return pingSeq
     }
 
-    function ping() {
-        pingWith(null)
-    }
-
     function rightClicked() {
         var action = Model.rightClickAction(root.snapshot, root.settings, Date.now() / 1000)
         if (action.type === "pause") root.pause(action.seconds)
@@ -446,15 +442,36 @@ BarWidget {
         }
     }
 
+    // Every monitor has a copy of this widget, and any one of them may get
+    // an IPC call. The shell routes open, close and toggle to the focused
+    // monitor's copy; the local action runs only when it cannot route.
+    function ipcOpen() {
+        if (!(root.bar && root.bar.shell && typeof root.bar.shell.summon === "function"
+                && root.bar.shell.summon(root.moduleName, "")))
+            root.open()
+    }
+
+    function ipcClose() {
+        if (!(root.bar && root.bar.shell && typeof root.bar.shell.hide === "function"
+                && root.bar.shell.hide(root.moduleName)))
+            root.close()
+    }
+
+    function ipcToggle() {
+        if (!(root.bar && root.bar.shell && typeof root.bar.shell.toggle === "function"
+                && root.bar.shell.toggle(root.moduleName, "")))
+            root.togglePanel()
+    }
+
     IpcHandler {
         target: "bvisagie.omapihole"
 
         function refresh(): void { root.broadcast("refresh") }
-        function open(): void { root.open() }
-        function close(): void { root.close() }
-        function show(): void { root.open() }
-        function hide(): void { root.close() }
-        function toggle(): void { root.togglePanel() }
+        function open(): void { root.ipcOpen() }
+        function close(): void { root.ipcClose() }
+        function show(): void { root.ipcOpen() }
+        function hide(): void { root.ipcClose() }
+        function toggle(): void { root.ipcToggle() }
         // For keybindings: omarchy-shell bvisagie.omapihole pause 300
         function pause(seconds: int): void {
             if (seconds > 0 && seconds <= 86400) root.pause(seconds)

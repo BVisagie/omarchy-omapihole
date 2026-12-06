@@ -220,12 +220,12 @@ test("tooltip prefers the error string on failure", () => {
   assert.match(text, /last tracker\.example\.com/);
 });
 
-test("pauseSecondsForKey maps 1/2/3/4", () => {
-  assert.equal(Model.pauseSecondsForKey("1"), 30);
-  assert.equal(Model.pauseSecondsForKey("2"), 300);
-  assert.equal(Model.pauseSecondsForKey("3"), 900);
-  assert.equal(Model.pauseSecondsForKey("4"), 3600);
+test("pauseSecondsForKey maps 1/2/3/4 onto PAUSE_SECONDS", () => {
+  assert.deepEqual(Model.PAUSE_SECONDS, [30, 300, 900, 3600]);
+  ["1", "2", "3", "4"].forEach((key, i) => assert.equal(Model.pauseSecondsForKey(key), Model.PAUSE_SECONDS[i]));
   assert.equal(Model.pauseSecondsForKey("5"), 0);
+  assert.equal(Model.pauseSecondsForKey("0"), 0);
+  assert.equal(Model.pauseSecondsForKey(""), 0);
 });
 
 test("a bar poll keeps the open panel's history and recent blocks", () => {
@@ -567,4 +567,29 @@ test("merging a manual and a timed read keeps it manual", () => {
   q = Model.queueAction([], { type: "bar", timed: true });
   q = Model.queueAction(q, { type: "full", timed: true });
   assert.deepEqual(q, [{ type: "full", timed: true }]);
+});
+
+test("the key line names only keys that work in that state", () => {
+  const states = ["enabled", "paused", "disabled", "offline", "failed", "unconfigured", "auth", "connecting"];
+  const canControl = (s) => s === "enabled" || s === "paused" || s === "disabled";
+  const holeOpen = (s) => s === "paused" || s === "disabled";
+  for (const state of states) {
+    const line = Model.keysLine(state, null);
+    assert.ok(line.length > 0);
+    for (const part of line.split(" · ")) {
+      const key = part.split(" ")[0];
+      if (key === "1–4") {
+        assert.ok(canControl(state), `${state} offers 1–4`);
+        for (const k of ["1", "2", "3", "4"]) assert.ok(Model.pauseSecondsForKey(k) > 0);
+      } else if (key === "e") {
+        assert.ok(holeOpen(state), `${state} offers e`);
+      } else {
+        assert.ok(["r", "o", "s"].includes(key), `${state} offers an unknown key ${key}`);
+      }
+    }
+  }
+  assert.match(Model.keysLine("enabled", null), /^1–4 pause/);
+  assert.match(Model.keysLine("paused", null), /^e resume/);
+  assert.match(Model.keysLine("disabled", null), /^e enable/);
+  assert.equal(Model.keysLine("offline", { tr: (k) => k }), "keys.other");
 });

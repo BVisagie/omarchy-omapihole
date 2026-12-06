@@ -233,10 +233,6 @@ function formatRate(frequency, loc) {
     return num(loc, rounded, rounded % 1 === 0 ? 0 : 1) + "/m"
 }
 
-function pad2(n) {
-    return n < 10 ? "0" + n : String(n)
-}
-
 // "just now", "42s ago", "5m ago", "3h ago", "2d ago" for the freshness line.
 function formatAge(seconds, loc) {
     var s = Math.floor(Number(seconds))
@@ -659,12 +655,22 @@ function shouldPollZero(snapshot, nowSec, alreadyPolled) {
     return rem !== null && rem <= 0
 }
 
+// The panel's footer: the keys that work in this state, main action first.
+// Whole lines, so a translation can order them as its language needs.
+function keysLine(shownState, loc) {
+    if (shownState === "enabled")
+        return say(loc, "keys.enabled", "1–4 pause · r refresh · o dashboard · s settings")
+    if (shownState === "paused")
+        return say(loc, "keys.paused", "e resume · r refresh · o dashboard · s settings")
+    if (shownState === "disabled")
+        return say(loc, "keys.disabled", "e enable · r refresh · o dashboard · s settings")
+    return say(loc, "keys.other", "r refresh · o dashboard · s settings")
+}
+
+// Keys 1–4 pick PAUSE_SECONDS in order.
 function pauseSecondsForKey(text) {
-    if (text === "1") return 30
-    if (text === "2") return 300
-    if (text === "3") return 900
-    if (text === "4") return 3600
-    return 0
+    var i = ["1", "2", "3", "4"].indexOf(text)
+    return i >= 0 && i < PAUSE_SECONDS.length ? PAUSE_SECONDS[i] : 0
 }
 
 if (typeof module !== "undefined") {
@@ -727,6 +733,7 @@ if (typeof module !== "undefined") {
         isStale: isStale,
         shouldPollZero: shouldPollZero,
         nextBackoff: nextBackoff,
-        pauseSecondsForKey: pauseSecondsForKey
+        pauseSecondsForKey: pauseSecondsForKey,
+        keysLine: keysLine
     }
 }

@@ -13,8 +13,10 @@ Panel {
 
     property var anchorItem: null
     property var hostWidget: null
-    property bool openedFromHotkey: false
     readonly property var barIdentity: hostWidget || root
+    // The panel's body is built the first time it opens (KeyboardPanel's
+    // lazy content) and kept after that; null until then.
+    readonly property Item body: panel.loadedContent
 
     readonly property var snapshot: hostWidget && hostWidget.snapshot
         ? hostWidget.snapshot
@@ -91,16 +93,21 @@ Panel {
         allowDisarm.stop()
     }
 
+    // One label per Model.PAUSE_SECONDS entry, in the same order.
+    readonly property var pauseLabels: [
+        tr("pause.30s", "30s"),
+        tr("pause.5m", "5m"),
+        tr("pause.15m", "15m"),
+        tr("pause.1h", "1h")
+    ]
+
     readonly property var chips: {
         if (shownState === "paused") return [{ id: "resume", label: tr("action.resume", "Resume") }]
         if (shownState === "disabled") return [{ id: "enable", label: tr("action.enable", "Enable") }]
         if (shownState === "enabled")
-            return [
-                { id: "30", label: tr("pause.30s", "30s") },
-                { id: "300", label: tr("pause.5m", "5m") },
-                { id: "900", label: tr("pause.15m", "15m") },
-                { id: "3600", label: tr("pause.1h", "1h") }
-            ]
+            return Model.PAUSE_SECONDS.map(function (secs, i) {
+                return { id: String(secs), label: pauseLabels[i] }
+            })
         return []
     }
 
@@ -111,13 +118,11 @@ Panel {
     // Showing and hiding come first: nothing after them may keep the panel,
     // which holds the keyboard while open, from closing.
     function open() {
-        openedFromHotkey = false
         root.controller.show()
         setCenterHoverRevealSuppressed(false)
     }
 
     function openFromHotkey() {
-        openedFromHotkey = true
         root.controller.show()
         Qt.callLater(function () {
             if (root.opened) setCenterHoverRevealSuppressed(true)
@@ -156,10 +161,16 @@ Panel {
         testMessage = ""
         testOk = false
         awaitingTest = false
-        if (urlField) urlField.text = draftUrl
-        if (passwordField) passwordField.text = draftPasswordFile
-        if (dashboardField) dashboardField.text = draftDashboardUrl
-        if (caField) caField.text = draftCaFile
+        syncFields()
+    }
+
+    // The fields live in the body; onBodyChanged fills them once it exists.
+    function syncFields() {
+        if (!root.body) return
+        root.body.urlField.text = draftUrl
+        root.body.passwordField.text = draftPasswordFile
+        root.body.dashboardField.text = draftDashboardUrl
+        root.body.caField.text = draftCaFile
     }
 
     function saveDrafts() {
@@ -204,13 +215,15 @@ Panel {
     function openSettings() {
         loadDrafts()
         settingsOpen = true
-        Qt.callLater(function () { if (urlField) urlField.forceActiveFocus() })
+        Qt.callLater(function () {
+            if (root.opened && root.showSetup && root.body && root.body.urlField) root.body.urlField.forceActiveFocus()
+        })
     }
 
     function closeSettings() {
         settingsOpen = false
         testMessage = ""
-        if (keyCatcher) keyCatcher.forceActiveFocus()
+        if (root.body) root.body.forceActiveFocus()
     }
 
     function pasteFailed(reason) {
@@ -228,7 +241,7 @@ Panel {
     }
 
     function leaveField() {
-        if (keyCatcher) keyCatcher.forceActiveFocus()
+        if (root.body) root.body.forceActiveFocus()
     }
 
     onPingResultChanged: {
@@ -258,11 +271,12 @@ Panel {
 
     function runChip(id) {
         if (!hostWidget) return
-        if (id === "resume" || id === "enable") hostWidget.resume()
-        else if (id === "30") hostWidget.pause(30)
-        else if (id === "300") hostWidget.pause(300)
-        else if (id === "900") hostWidget.pause(900)
-        else if (id === "3600") hostWidget.pause(3600)
+        if (id === "resume" || id === "enable") {
+            hostWidget.resume()
+            return
+        }
+        var secs = Number(id)
+        if (Model.PAUSE_SECONDS.indexOf(secs) >= 0) hostWidget.pause(secs)
     }
 
     function activateFocusedChip() {
@@ -327,8 +341,9 @@ Panel {
             return
         }
         if (t === "s" || t === "S") {
-            if (showSetup) urlField.forceActiveFocus()
-            else openSettings()
+            if (showSetup) {
+                if (root.body && root.body.urlField) root.body.urlField.forceActiveFocus()
+            } else openSettings()
         }
     }
 
@@ -337,7 +352,13 @@ Panel {
         chipIndex = -1
         allowArmed = null
         loadDrafts()
-        Qt.callLater(function () { if (keyCatcher) keyCatcher.forceActiveFocus() })
+        Qt.callLater(function () { if (root.opened && root.body) root.body.forceActiveFocus() })
+    }
+
+    // The body may be built before or after onOpenedChanged runs.
+    onBodyChanged: if (body) {
+        syncFields()
+        if (root.opened) Qt.callLater(function () { if (root.opened && root.body) root.body.forceActiveFocus() })
     }
 
     Timer {
@@ -352,12 +373,18 @@ Panel {
         owner: root.barIdentity
         bar: root.bar
         open: root.opened
-        focusTarget: keyCatcher
+        focusTarget: panel.loadedContent
         contentWidth: panel.fittedContentWidth(Style.space(400))
-        contentHeight: panel.fittedContentHeight(bodyColumn.implicitHeight)
+        contentHeight: panel.fittedContentHeight(panel.loadedContentHeight)
 
-        PanelKeyCatcher {
+        // Built the first time the panel opens; root code reaches it as body.
+        content: PanelKeyCatcher {
             id: keyCatcher
+            property alias urlField: urlField
+            property alias passwordField: passwordField
+            property alias dashboardField: dashboardField
+            property alias caField: caField
+            implicitHeight: bodyColumn.implicitHeight
             anchors.fill: parent
             blocked: urlField.activeFocus || passwordField.activeFocus || dashboardField.activeFocus
                 || caField.activeFocus
@@ -758,6 +785,7 @@ Panel {
                             spacing: Style.space(2)
 
                             Sparkline {
+                                id: sparkline
                                 width: parent.width
                                 height: Style.space(36)
                                 bars: root.sparkBars
@@ -767,18 +795,73 @@ Panel {
 
                             Item {
                                 width: parent.width
-                                height: sparkStart.implicitHeight
+                                height: Math.max(sparkStart.implicitHeight, sparkLegend.implicitHeight)
 
                                 PlainText {
                                     id: sparkStart
                                     anchors.left: parent.left
+                                    anchors.verticalCenter: parent.verticalCenter
                                     text: root.tr("panel.dayAgo", "24h ago")
                                     color: root.mutedFg
                                     font.family: root.fontFamily
                                     font.pixelSize: Style.font.caption
                                 }
+
+                                // The chart's key, centred between the axis labels while
+                                // it fits. Hidden by opacity, not visible: a hidden Row
+                                // measures no width, so it would always seem to fit.
+                                Row {
+                                    id: sparkLegend
+                                    readonly property bool fits: Math.max(sparkStart.implicitWidth, sparkEnd.implicitWidth) * 2
+                                        + implicitWidth + Style.space(16) <= parent.width
+                                    anchors.centerIn: parent
+                                    spacing: Style.space(10)
+                                    opacity: fits ? 1 : 0
+
+                                    Row {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        spacing: Style.space(4)
+
+                                        Rectangle {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            width: Style.space(6)
+                                            height: Style.space(6)
+                                            color: sparkline.mutedColor
+                                            opacity: sparkline.mutedAlpha
+                                        }
+                                        PlainText {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: root.tr("panel.legendQueries", "queries")
+                                            color: root.mutedFg
+                                            font.family: root.fontFamily
+                                            font.pixelSize: Style.font.caption
+                                        }
+                                    }
+
+                                    Row {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        spacing: Style.space(4)
+
+                                        Rectangle {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            width: Style.space(6)
+                                            height: Style.space(6)
+                                            color: sparkline.accentColor
+                                        }
+                                        PlainText {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: root.tr("panel.legendBlocked", "blocked")
+                                            color: root.mutedFg
+                                            font.family: root.fontFamily
+                                            font.pixelSize: Style.font.caption
+                                        }
+                                    }
+                                }
+
                                 PlainText {
+                                    id: sparkEnd
                                     anchors.right: parent.right
+                                    anchors.verticalCenter: parent.verticalCenter
                                     text: root.tr("panel.now", "now")
                                     color: root.mutedFg
                                     font.family: root.fontFamily
@@ -856,26 +939,45 @@ Panel {
                             }
                         }
 
-                        Row {
+                        Column {
                             visible: root.shownState === "enabled" || root.shownState === "disabled"
-                            spacing: Style.space(8)
+                            width: parent.width
+                            spacing: Style.space(4)
 
-                            Repeater {
-                                model: root.chips
+                            PanelSectionHeader {
+                                visible: root.shownState === "enabled"
+                                text: root.tr("panel.pauseHeading", "pause blocking")
+                                foreground: root.popupFg
+                                fontFamily: root.fontFamily
+                            }
 
-                                Button {
-                                    required property var modelData
-                                    required property int index
-                                    text: modelData.label
-                                    bordered: true
-                                    hasCursor: root.chipIndex === index
-                                    foreground: root.popupFg
-                                    fontFamily: root.fontFamily
-                                    tooltipText: modelData.id === "enable"
-                                        ? root.tr("action.enableTip", "Enable blocking (e)")
-                                        : Model.fill(root.tr("action.pauseTip", "Pause blocking for %1 (%2)"), modelData.label, index + 1)
-                                    onClicked: root.runChip(modelData.id)
-                                    onHovered: function (hot) { root.chipIndex = hot ? index : (root.chipIndex === index ? -1 : root.chipIndex) }
+                            Row {
+                                id: pauseRow
+                                width: parent.width
+                                spacing: Style.space(8)
+
+                                Repeater {
+                                    model: root.chips
+
+                                    Button {
+                                        required property var modelData
+                                        required property int index
+                                        // The pause lengths share the row; a single
+                                        // Enable keeps its natural width.
+                                        width: root.chips.length > 1
+                                            ? Math.max(0, (pauseRow.width - pauseRow.spacing * (root.chips.length - 1)) / root.chips.length)
+                                            : implicitWidth
+                                        text: modelData.label
+                                        bordered: true
+                                        hasCursor: root.chipIndex === index
+                                        foreground: root.popupFg
+                                        fontFamily: root.fontFamily
+                                        tooltipText: modelData.id === "enable"
+                                            ? root.tr("action.enableTip", "Enable blocking (e)")
+                                            : Model.fill(root.tr("action.pauseTip", "Pause blocking for %1 (%2)"), modelData.label, index + 1)
+                                        onClicked: root.runChip(modelData.id)
+                                        onHovered: function (hot) { root.chipIndex = hot ? index : (root.chipIndex === index ? -1 : root.chipIndex) }
+                                    }
                                 }
                             }
                         }
@@ -957,13 +1059,30 @@ Panel {
                         font.pixelSize: Style.font.bodySmall
                     }
 
-                    PlainText {
-                        visible: !root.showSetup && root.freshness !== ""
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        text: root.freshness
-                        color: root.mutedFg
-                        font.family: root.fontFamily
-                        font.pixelSize: Style.font.caption
+                    // ---- Footer
+                    Column {
+                        visible: !root.showSetup
+                        width: parent.width
+                        spacing: Style.space(4)
+
+                        PlainText {
+                            visible: root.freshness !== ""
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            text: root.freshness
+                            color: root.mutedFg
+                            font.family: root.fontFamily
+                            font.pixelSize: Style.font.caption
+                        }
+
+                        PlainText {
+                            width: parent.width
+                            horizontalAlignment: Text.AlignHCenter
+                            wrapMode: Text.WordWrap
+                            text: Model.keysLine(root.shownState, root.loc)
+                            color: root.mutedFg
+                            font.family: root.fontFamily
+                            font.pixelSize: Style.font.caption
+                        }
                     }
                 }
             }

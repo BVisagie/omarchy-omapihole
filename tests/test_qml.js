@@ -52,8 +52,9 @@ test("vector shapes render with CurveRenderer, not a multisampled layer", () => 
 });
 
 test("text entry never uses TextInput, which reads the clipboard on every change", () => {
-  // Before Qt 6.12.1 a writable TextInput (and TextField, built on it) fetches
-  // the clipboard text on each clipboard change; TextEdit checks formats only.
+  // In Qt before 6.12.1, which Omarchy 4.5 can run, a writable TextInput (and
+  // TextField, built on it) fetches the clipboard text on each clipboard
+  // change; TextEdit checks formats only.
   for (const name of files) {
     assert.doesNotMatch(source(name), /\b(TextField|TextInput)\s*\{/, `${name} uses a TextInput-based field`);
   }
@@ -229,23 +230,171 @@ const BAR_API = new Set([
   "switchPanelFrom", "targetBelongsToWindow", "moduleWidgets", "run",
 ]);
 
-test("a bar function outside Omarchy 4.6's API is called only where it exists", () => {
+// The functions PluginShellApi provides (services/PluginShellApi.qml), the
+// same in Omarchy 4.5 and 4.6.
+const SHELL_API = new Set([
+  "serviceFor", "firstPartyServiceFor", "pluginShellForBarEntry", "summon", "hide",
+  "toggle", "isPluginOpen", "updateEntryInline", "mutateShellConfig",
+]);
+
+function checkCalls(pattern, api, guardFor, what) {
   for (const name of files) {
     const lines = source(name).split("\n");
     lines.forEach((line, i) => {
-      for (const m of line.matchAll(/\bbar\.([A-Za-z_$][\w$]*)\s*\(/g)) {
-        if (BAR_API.has(m[1])) continue;
-        const guard = new RegExp(`typeof root\\.bar\\.${m[1]} === "function"`);
+      for (const m of line.matchAll(pattern)) {
+        if (api.has(m[1])) continue;
         const context = (lines[i - 1] || "") + "\n" + line;
-        assert.match(context, guard, `${name}:${i + 1} calls bar.${m[1]} unguarded`);
+        assert.match(context, guardFor(m[1]), `${name}:${i + 1} calls ${what}.${m[1]} unguarded`);
       }
     });
+  }
+}
+
+test("a bar function outside Omarchy 4.6's API is called only where it exists", () => {
+  checkCalls(/\bbar\.([A-Za-z_$][\w$]*)\s*\(/g, BAR_API,
+    (fn) => new RegExp(`typeof root\\.bar\\.${fn} === "function"`), "bar");
+});
+
+test("a shell function outside the shell API is called only where it exists", () => {
+  checkCalls(/\bshell\.([A-Za-z_$][\w$]*)\s*\(/g, SHELL_API,
+    (fn) => new RegExp(`typeof root\\.bar\\.shell\\.${fn} === "function"`), "shell");
+  // The calls this plugin makes are in it, and each is still checked, since
+  // the bar may have no shell: "=== function" just before the call, or
+  // "!== function" and return at the top of the same function.
+  for (const name of files) {
+    const code = source(name);
+    for (const m of code.matchAll(/root\.bar\.shell\.(\w+)\(/g)) {
+      assert.ok(SHELL_API.has(m[1]), `${name}: shell.${m[1]} is not in the shell API`);
+      const fnStart = code.lastIndexOf("function ", m.index);
+      const before = code.slice(fnStart, m.index);
+      assert.match(before, new RegExp(`typeof root\\.bar\\.shell\\.${m[1]} [=!]== "function"`),
+        `${name}: a call to shell.${m[1]} is not checked in its own function`);
+    }
   }
 });
 
 test("the panel shows or hides before anything else that could throw", () => {
   const panel = source("Panel.qml");
   assert.match(panel, /function close\(\) \{\s*root\.controller\.hide\(\)/);
-  assert.match(panel, /function open\(\) \{\s*openedFromHotkey = false\s*root\.controller\.show\(\)/);
-  assert.match(panel, /function openFromHotkey\(\) \{\s*openedFromHotkey = true\s*root\.controller\.show\(\)/);
+  assert.match(panel, /function open\(\) \{\s*root\.controller\.show\(\)/);
+  assert.match(panel, /function openFromHotkey\(\) \{\s*root\.controller\.show\(\)/);
+});
+
+test("the pause buttons come from Model.PAUSE_SECONDS, one label each", () => {
+  const Model = require("../Model.js");
+  const panel = source("Panel.qml");
+  const labels = /readonly property var pauseLabels: \[([\s\S]*?)\n\s*\]/.exec(panel);
+  assert.ok(labels, "no pauseLabels list");
+  assert.equal((labels[1].match(/tr\("pause\./g) || []).length, Model.PAUSE_SECONDS.length);
+  assert.match(panel, /Model\.PAUSE_SECONDS\.map\(/);
+  const run = panel.slice(panel.indexOf("function runChip"), panel.indexOf("function activateFocusedChip"));
+  assert.match(run, /Model\.PAUSE_SECONDS\.indexOf\(secs\) >= 0\) hostWidget\.pause\(secs\)/);
+  assert.doesNotMatch(run, /"(30|300|900|3600)"/, "runChip hard-codes a duration");
+});
+
+test("IPC open, close and toggle go through the shell, with a local fallback", () => {
+  const widget = source("BarWidget.qml");
+  const cases = [
+    ["ipcOpen", "summon", 'root.moduleName, ""', "root.open()"],
+    ["ipcClose", "hide", "root.moduleName", "root.close()"],
+    ["ipcToggle", "toggle", 'root.moduleName, ""', "root.togglePanel()"],
+  ];
+  for (const [fn, call, args, fallback] of cases) {
+    const body = new RegExp(`function ${fn}\\(\\) \\{([\\s\\S]*?)\\n    \\}`).exec(widget);
+    assert.ok(body, `no ${fn}`);
+    const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    // The fallback runs when the call is missing or returns false.
+    assert.match(body[1], new RegExp(
+      `if \\(!\\(root\\.bar && root\\.bar\\.shell && typeof root\\.bar\\.shell\\.${call} === "function"` +
+      `\\s*&& root\\.bar\\.shell\\.${call}\\(${esc(args)}\\)\\)\\)\\s*${esc(fallback)}`), `${fn} is not routed`);
+  }
+  const ipc = widget.slice(widget.indexOf("IpcHandler {"), widget.indexOf("id: helperProc"));
+  assert.match(ipc, /function open\(\): void \{ root\.ipcOpen\(\) \}/);
+  assert.match(ipc, /function close\(\): void \{ root\.ipcClose\(\) \}/);
+  assert.match(ipc, /function show\(\): void \{ root\.ipcOpen\(\) \}/);
+  assert.match(ipc, /function hide\(\): void \{ root\.ipcClose\(\) \}/);
+  assert.match(ipc, /function toggle\(\): void \{ root\.ipcToggle\(\) \}/);
+});
+
+// The panel's body is KeyboardPanel's lazy content: built on first open, not
+// on every monitor at shell start. Root code reaches into it only as body.
+function panelParts() {
+  const panel = source("Panel.qml");
+  const start = panel.indexOf("content: PanelKeyCatcher {");
+  assert.ok(start > 0, "the body is not lazy content");
+  return { panel, rootCode: panel.slice(0, start), content: panel.slice(start) };
+}
+
+test("the panel body is built lazily, and holds the key catcher and every field", () => {
+  const { panel, rootCode, content } = panelParts();
+  assert.match(panel, /focusTarget: panel\.loadedContent/);
+  assert.match(panel, /contentHeight: panel\.fittedContentHeight\(panel\.loadedContentHeight\)/);
+  assert.match(panel, /readonly property Item body: panel\.loadedContent/);
+  assert.match(content, /implicitHeight: bodyColumn\.implicitHeight/);
+  assert.equal((panel.match(/\bPanelKeyCatcher\s*\{/g) || []).length, 1);
+  assert.doesNotMatch(rootCode, /\bSetupField\s*\{/);
+  for (const id of ["urlField", "passwordField", "dashboardField", "caField"]) {
+    assert.match(content, new RegExp(`property alias ${id}: ${id}\\b`), `no alias for ${id}`);
+  }
+});
+
+test("root code reaches the body's items only through root.body, and checks it first", () => {
+  const { rootCode, content } = panelParts();
+  const bodyIds = [...content.matchAll(/\bid:\s*(\w+)/g)].map((m) => m[1]);
+  assert.ok(bodyIds.includes("urlField") && bodyIds.includes("sparkline"));
+  const ids = new RegExp(`\\b(${bodyIds.join("|")})\\b`, "g");
+  for (const m of rootCode.matchAll(ids)) {
+    const before = rootCode.slice(Math.max(0, m.index - 10), m.index);
+    assert.match(before, /root\.body\.$/, `root code reaches ${m[1]} directly`);
+  }
+  const focus = rootCode.split("\n").filter((l) => /forceActiveFocus\(/.test(l));
+  assert.equal(focus.length, 6);
+  for (const line of focus) {
+    assert.match(line, /if \([^)]*root\.body\b[^)]*\) root\.body(\.\w+)?\.forceActiveFocus\(\)/, `unguarded: ${line.trim()}`);
+  }
+  const sync = /function syncFields\(\) \{\s*if \(!root\.body\) return/;
+  assert.match(rootCode, sync);
+  assert.match(rootCode, /function loadDrafts\(\) \{[\s\S]*?syncFields\(\)\s*\}/);
+  assert.match(rootCode, /onBodyChanged: if \(body\) \{\s*syncFields\(\)/);
+});
+
+test("the pause buttons sit under a heading and share the row equally", () => {
+  const panel = source("Panel.qml");
+  const section = panel.slice(panel.indexOf('"panel.pauseHeading"') - 400, panel.indexOf("model: root.blockedList"));
+  assert.match(section, /Column \{\s*visible: root\.shownState === "enabled" \|\| root\.shownState === "disabled"/);
+  assert.match(section, /PanelSectionHeader \{\s*visible: root\.shownState === "enabled"\s*text: root\.tr\("panel\.pauseHeading", "pause blocking"\)/);
+  assert.match(section, /id: pauseRow\s*width: parent\.width/);
+  assert.match(section, /width: root\.chips\.length > 1\s*\? Math\.max\(0, \(pauseRow\.width - pauseRow\.spacing \* \(root\.chips\.length - 1\)\) \/ root\.chips\.length\)\s*: implicitWidth/);
+});
+
+test("the chart's key draws its swatches from the chart itself", () => {
+  const panel = source("Panel.qml");
+  const spark = source("Sparkline.qml");
+  assert.match(spark, /readonly property real mutedAlpha: 0\.45/);
+  assert.match(spark, /ctx\.globalAlpha = root\.mutedAlpha/);
+  assert.doesNotMatch(spark, /globalAlpha = 0\.\d/);
+  const legend = panel.slice(panel.indexOf("id: sparkLegend"), panel.indexOf("id: sparkEnd"));
+  assert.match(legend, /color: sparkline\.mutedColor\s*opacity: sparkline\.mutedAlpha/);
+  assert.match(legend, /color: sparkline\.accentColor/);
+  assert.match(legend, /panel\.legendQueries/);
+  assert.match(legend, /panel\.legendBlocked/);
+});
+
+test("the chart's key hides by opacity, so its width stays measurable", () => {
+  const panel = source("Panel.qml");
+  const legend = panel.slice(panel.indexOf("id: sparkLegend"), panel.indexOf("id: sparkEnd"));
+  assert.match(legend, /opacity: fits \? 1 : 0/);
+  assert.doesNotMatch(legend, /visible:[^\n]*fits/);
+  assert.match(legend, /fits: Math\.max\(sparkStart\.implicitWidth, sparkEnd\.implicitWidth\) \* 2\s*\+ implicitWidth \+ Style\.space\(16\) <= parent\.width/);
+});
+
+test("the panel handles every key its footer names, in the same states", () => {
+  const panel = source("Panel.qml");
+  const keys = panel.slice(panel.indexOf("function handleTextKey"), panel.indexOf("onOpenedChanged"));
+  assert.match(keys, /t === "r" \|\| t === "R"/);
+  assert.match(keys, /Model\.pauseSecondsForKey\(t\)\s*if \(pause && canControl && !showSetup\)/);
+  assert.match(keys, /\(t === "e" \|\| t === "E"\) && holeOpen && !showSetup/);
+  assert.match(keys, /t === "o" \|\| t === "O"/);
+  assert.match(keys, /t === "s" \|\| t === "S"/);
+  assert.match(panel, /text: Model\.keysLine\(root\.shownState, root\.loc\)/);
 });
