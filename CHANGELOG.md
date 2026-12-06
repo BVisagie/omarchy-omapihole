@@ -2,7 +2,24 @@
 
 All notable changes to OmaPihole. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.3.0] - Unreleased
+## [0.4.0] - 2026-12-06
+
+### Fixed
+
+- On Omarchy 4.6 the panel could not be closed: Esc, a click outside and the hotkey did nothing, and the open panel kept the keyboard, so only the compositor's own shortcuts still worked. It called a bar function 4.6 removed before hiding itself. It now hides first, and calls that function only where it exists.
+
+### Changed
+
+- The README is a short front page; the details are in `docs/` (configuration, usage, privacy, troubleshooting, updating and development).
+- The screenshots are taken against a stand-in Pi-hole committed as `tests/tools/demo_pihole.py`, which serves made-up data.
+- `omarchy-shell bvisagie.omapihole open`, `close` and `toggle` open the panel on the focused monitor, through the shell, as `omarchy-shell shell toggle bvisagie.omapihole` does.
+- The panel's body is built the first time it opens, not on every monitor when the shell starts.
+
+### Added
+
+- A heading over the pause buttons, which now share the row's width, a key for the 24-hour chart, and a line listing the keys that work right now.
+
+## [0.3.0] - 2026-12-05
 
 ### Changed
 
@@ -11,16 +28,11 @@ All notable changes to OmaPihole. The format follows [Keep a Changelog](https://
 - The palette is read as `Commons.Color`, every string is drawn as plain text, and animations follow `omarchy toggle animations`, as Omarchy's plugin guide asks.
 - Settings are saved in one write that keeps the fields the setup form does not edit.
 - The plugin's strings are in `i18n/en.json` and follow Setup > Language; numbers use the language's separator and digits. English only so far.
-- The docs explain that the API URL needs the port, what Dashboard URL and Allow insecure TLS do and don't do, and how to read Away from home, Offline, Failed and auth.
-- The README is a short front page; the details are in `docs/` (configuration, usage, privacy, troubleshooting, updating and development).
-- The screenshots are taken against a stand-in Pi-hole committed as `tests/tools/demo_pihole.py`, which serves made-up data.
-- `omarchy-shell bvisagie.omapihole open`, `close` and `toggle` open the panel on the focused monitor, through the shell, as `omarchy-shell shell toggle bvisagie.omapihole` does.
-- The panel's body is built the first time it opens, not on every monitor when the shell starts.
+- The README explains that the API URL needs the port, what Dashboard URL and Allow insecure TLS do and don't do, and how to read Away from home, Offline, Failed and auth. Its screenshots are now real, taken against a demo Pi-hole.
 
 ### Added
 
 - A line in the panel when the Pi-hole has an update waiting, and a count of its warnings.
-- A heading over the pause buttons, which now share the row's width, a key for the 24-hour chart, and a line listing the keys that work right now.
 - `caFile`: trust the certificate authority that signed the Pi-hole's HTTPS certificate, instead of skipping verification with `allowInsecure`.
 - `rightClick`: `pause` makes a right click pause for five minutes, or resume.
 - `refreshSeconds: 0` turns timed polling off.
@@ -28,7 +40,6 @@ All notable changes to OmaPihole. The format follows [Keep a Changelog](https://
 
 ### Fixed
 
-- On Omarchy 4.6 the panel could not be closed: Esc, a click outside and the hotkey did nothing, and the open panel kept the keyboard, so only the compositor's own shortcuts still worked. It called a bar function 4.6 removed before hiding itself. It now hides first, and calls that function only where it exists.
 - The bar mark looked blurry and blocky on fractional display scales; it is now drawn with Qt's curve renderer and stays crisp.
 - After a URL change, or when **Test connection** checked a draft URL, the saved session ID was sent to the other host. Sessions are now tied to their host, and **Test connection** uses a throwaway session.
 - After a URL change, the old Pi-hole's session was logged out with the new Pi-hole's TLS settings, so turning on **Allow insecure TLS** for the new one sent the old session ID without a certificate check. Sessions now record the TLS settings they were made with, are logged out with those, and are not reused after the TLS settings change. A session saved before this change is dropped without a request, and OmaPihole logs in once more.
@@ -84,6 +95,7 @@ All notable changes to OmaPihole. The format follows [Keep a Changelog](https://
 
 First release: blocking state, block rate and a pause countdown in the bar; a panel with the 24-hour sparkline, stats, pause chips and the last blocked domains; IPC for keybindings.
 
-[0.3.0]: https://github.com/BVisagie/omarchy-omapihole/compare/v0.2.0...HEAD
+[0.4.0]: https://github.com/BVisagie/omarchy-omapihole/compare/v0.3.0...v0.4.0
+[0.3.0]: https://github.com/BVisagie/omarchy-omapihole/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/BVisagie/omarchy-omapihole/releases/tag/v0.2.0
 [0.1.0]: https://github.com/BVisagie/omarchy-omapihole/commit/d083426
