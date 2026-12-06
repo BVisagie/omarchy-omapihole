@@ -5,7 +5,7 @@
 # OmaPihole
 
 <p align="center">
-  <img src="preview.png" alt="The OmaPihole panel open below the Omarchy bar: 34% blocked in the last 24 hours, a sparkline, query stats, pause buttons, and the domains blocked on this computer">
+  <img src="preview.png" alt="The OmaPihole panel open below the Omarchy bar: 33.8% blocked in the last 24 hours, a chart of queries and blocked queries with its key, query stats, four pause buttons under a pause blocking heading, the domains blocked on this computer, and the keys that work">
 </p>
 
 Pi-hole presence in the Omarchy bar: **state, pause, glance.**
@@ -20,8 +20,8 @@ Not a dashboard. A shield in the bar, a pause in the panel.
 One Pi-hole. The app password lives in a mode-600 file, never in `shell.json`.
 
 <p align="center">
-  <img src="assets/paused.webp" width="49%" alt="Paused: the bar counts down 4:55 in the urgent color, and the panel says resumes in 4:55 with a Resume button">
-  <img src="assets/settings.webp" width="49%" alt="Settings: the API URL http://pi.hole:8080, the password file, optional dashboard URL and CA certificate file, and Test connection">
+  <img src="assets/paused.webp" width="49%" alt="Paused: the bar counts down 4:51 in the urgent color, and the panel says resumes in 4:51 with a Resume button, and lists e resume among its keys">
+  <img src="assets/settings.webp" width="49%" alt="Settings: the API URL http://pihole.localhost:8080, the password file, optional dashboard URL and CA certificate file, Allow insecure TLS, and Test connection">
 </p>
 
 ## Requirements
