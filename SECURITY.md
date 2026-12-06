@@ -22,4 +22,6 @@ In scope:
 - Clipboard text reaching the setup form: the helper's `clipboard` command reads it, bounded by size and time.
 - Anything that sends the password or session ID somewhere other than the configured Pi-hole.
 
+How OmaPihole handles the network, the session, the password and the clipboard is described in [Network and privacy](docs/privacy.md).
+
 Out of scope: Pi-hole itself (report to [Pi-hole](https://github.com/pi-hole/pi-hole/security)), and Omarchy's shell (report to [Omarchy](https://github.com/basecamp/omarchy)).
